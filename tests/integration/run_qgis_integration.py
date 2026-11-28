@@ -1089,21 +1089,6 @@ _p2.combo_method.setCurrentIndex(1)
 _p2.combo_method.setCurrentIndex(0)
 if _ypos(_watch) != _y0:
     errors.append("wizard step 2: options moved when the method changed")
-# 2.4.0: "Suggest values" fills factor, tolerance and furrows and explains them, without moving the options
-_p2.button_suggest.click()
-app.processEvents()
-_sg = _p2.last_suggestion
-print("suggested:", {k: round(v, 3) if isinstance(v, float) else v for k, v in _sg.items() if k in ("factor", "tolerance", "furrows", "noise", "smallest_factor", "stripes_ok")})
-if not _sg.get("ok") or abs(_wz.factor - _sg["factor"]) > 1e-9 or abs(_wz.tolerance - _sg["tolerance"]) > 1e-9:
-    errors.append("wizard step 2: suggested values not applied")
-if not (1.0 <= _wz.factor <= 2.0 and 0.02 <= _wz.tolerance <= 0.4) or "Sugestão" not in _p2.text_suggest.text():
-    errors.append(f"wizard step 2: suggestion out of range ({_wz.factor}, {_wz.tolerance})")
-if _ypos(_watch) != _y0:
-    errors.append("wizard step 2: options moved after the suggestion")
-if not (40 < _wz.preview.soil_pct < 80):
-    errors.append("wizard step 2: preview after the suggestion")
-for _key, _v in (("factor", 1.5), ("tol", 0.25), ("furrows", 0.0)):
-    _setf(_p2, _key, _v)
 # 2.4.0: DTM of the whole field beside the whole DSM, grey or RdYlGn with one shared scale
 _fd = _wz.preview.field(_wz)
 _fl = _wz.source.field_low
@@ -1180,13 +1165,12 @@ _hist = _p3.histogram
 print("histogram:", None if _hist.counts is None else (int(_hist.counts.sum()), round(float(_hist.edges[-1]), 2)))
 if _hist.counts is None or int(_hist.counts.sum()) != int((_wz.preview.c_valid & _np.isfinite(_wz.preview.c_height)).sum()):
     errors.append("wizard step 3: histogram of the heights")
-# 2.4.0: "Suggest values" in step 3 (Otsu on the heights) and options that stay in place
-_y3 = [x.mapTo(_p3, x.rect().topLeft()).y() for x in (_p3.field_h, _p3.field_alpha)]
-_p3.button_suggest.click()
+# 2.4.0: options stay in place when the explanation of the minimum height changes
 app.processEvents()
-print("step 3 suggestion:", _wz.plant_height, "|", _p3.text_suggest.text()[:70])
-if not (0.3 <= _wz.plant_height <= 1.8) or "Otsu" not in _p3.text_suggest.text():
-    errors.append(f"wizard step 3: suggested minimum height {_wz.plant_height}")
+_y3 = [x.mapTo(_p3, x.rect().topLeft()).y() for x in (_p3.field_h, _p3.field_alpha)]
+# 2.4.0: the "Suggest values" button was tried and removed at the author's request
+if hasattr(_p3, "button_suggest") or hasattr(_p2, "button_suggest"):
+    errors.append("wizard: the Suggest values button should be gone")
 for _v in (0.05, 2.9, 0.30):
     _p3.field_h.setValue(_v)
     _p3.debounce.flush()
@@ -1245,10 +1229,11 @@ if not all(c.isChecked() for c in _p4.checks.values()):
     errors.append("wizard step 4: outputs should all be on by default")
 if os.path.normpath(_p4.folder.filePath()) != os.path.normpath(_folder4) or "última" not in _p4.label_folder.text():
     errors.append("wizard step 4: should start in the last folder used")
-for _k, _name in (("OUT_DTM", "DSM_teste_MDT.tif"), ("OUT_HEIGHT", "DSM_teste_Altura.tif"),
-                  ("OUT_MASK", "DSM_teste_Mascara_planta.tif"), ("OUT_POLYGONS", "DSM_teste_Poligonos_planta.shp")):
+# 2.4.0: the prefix starts empty and the names keep only the suffixes
+for _k, _name in (("OUT_DTM", "MDT.tif"), ("OUT_HEIGHT", "Altura.tif"),
+                  ("OUT_MASK", "Mascara_planta.tif"), ("OUT_POLYGONS", "Poligonos_planta.shp")):
     if os.path.basename(_paths[_k]) != _name:
-        errors.append(f"wizard step 4: default name of {_k}")
+        errors.append(f"wizard step 4: default name of {_k} ({os.path.basename(_paths[_k])})")
 # 2.4.0: default folder = last folder used; the first time, the project folder
 _home4 = os.path.join(_mdt_dir, "projeto")
 os.makedirs(_home4, exist_ok=True)
@@ -1261,8 +1246,8 @@ if _mw.default_folder("", _home4) != (_home4, "mdt_w4_from_project") or \
 if _mw.default_folder("", "")[1] != "mdt_w4_no_folder":
     errors.append("wizard step 4: no folder at all")
 # 2.4.0: output folder and prefix rebuild every name
-if _p4.prefix.text() != "DSM_teste":
-    errors.append(f"wizard step 4: prefix should start with the DSM name, got {_p4.prefix.text()}")
+if _p4.prefix.text() != "" or "MDT.tif" not in _p4.label_example.text():
+    errors.append(f"wizard step 4: prefix should start empty, got {_p4.prefix.text()}")
 _p4.folder.setFilePath(_folder4)
 _p4.prefix.setText("Talhao 12")
 _p4.prefix.textEdited.emit("Talhao 12")
@@ -1274,11 +1259,11 @@ if _names["OUT_DTM"] != os.path.join(_folder4, "Talhao_12_MDT.tif") or \
 if "Talhao_12_MDT.tif" not in _p4.label_example.text():
     errors.append("wizard step 4: example of the generated name")
 _p4.prefix.setText("")
-_p4.prefix.textEdited.emit("")                   # empty prefix: back to the DSM name
-for _k, _name in (("OUT_DTM", "DSM_teste_MDT.tif"), ("OUT_HEIGHT", "DSM_teste_Altura.tif"),
-                  ("OUT_MASK", "DSM_teste_Mascara_planta.tif"), ("OUT_POLYGONS", "DSM_teste_Poligonos_planta.shp")):
+_p4.prefix.textEdited.emit("")                   # empty prefix again: suffixes only
+for _k, _name in (("OUT_DTM", "MDT.tif"), ("OUT_HEIGHT", "Altura.tif"),
+                  ("OUT_MASK", "Mascara_planta.tif"), ("OUT_POLYGONS", "Poligonos_planta.shp")):
     if _p4.files[_k].filePath() != os.path.join(_folder4, _name):
-        errors.append(f"wizard step 4: empty prefix should use the DSM name ({_k})")
+        errors.append(f"wizard step 4: empty prefix should keep only the suffix ({_k})")
 _p4.files["OUT_HEIGHT"].setFilePath(os.path.join(_folder4, "minha_altura"))   # no extension
 _p4.checks["OUT_DTM"].setChecked(False)
 if _p4.files["OUT_DTM"].isEnabled():
@@ -1317,12 +1302,12 @@ _res = _mw.run_mdt_job(_wz, _fb)
 _grp = QgsProject.instance().layerTreeRoot().findGroup(i18n.tr("mdt_group_name"))
 _kids = [n.layer() for n in _grp.findLayers()] if _grp else []
 print("wizard loaded:", [(l.name().split(" | ")[1], l.renderer().type()) for l in _kids])
-if len(_kids) != 3 or os.path.exists(os.path.join(_folder4, "DSM_teste_MDT.tif")):
+if len(_kids) != 3 or os.path.exists(os.path.join(_folder4, "MDT.tif")):
     errors.append("wizard: results not loaded or unchecked output created")
 print("wizard log:", [ln for ln in _fb.lines if "Declividade" in ln or "Polígonos" in ln])
 # second run with the layers open: released and replaced, no _2 names
 _res2 = _mw.run_mdt_job(_wz, _mw._LogFeedback())
-if os.path.basename(_res2["OUT_MASK"]) != "DSM_teste_Mascara_planta.tif" or len(_grp.findLayers()) != 3:
+if os.path.basename(_res2["OUT_MASK"]) != "Mascara_planta.tif" or len(_grp.findLayers()) != 3:
     errors.append("wizard: second run should replace the previous layers")
 _wz.hide()
 

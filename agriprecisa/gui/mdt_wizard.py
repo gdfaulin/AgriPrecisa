@@ -29,7 +29,7 @@ from qgis.PyQt.QtWidgets import (
     QDialog, QWizard, QWizardPage, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QLabel,
     QPushButton, QDoubleSpinBox, QSpinBox, QCheckBox, QMessageBox, QProgressDialog,
     QTextBrowser, QGroupBox, QWidget, QSizePolicy, QScrollArea, QFrame, QToolButton,
-    QComboBox, QLineEdit, QDialogButtonBox, QSplitter, QApplication,
+    QComboBox, QLineEdit, QDialogButtonBox, QSplitter,
 )
 from qgis.core import (
     QgsSettings, QgsProject, QgsRasterLayer, QgsVectorLayer, QgsProcessingContext,
@@ -87,10 +87,15 @@ def safe_name(name):
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in name).strip("_") or "MDS"
 
 
+def output_name(prefix, suffix):
+    """File name from the prefix and the suffix; without a prefix, only the suffix (MDT.tif)."""
+    base = safe_name(prefix) if prefix and prefix.strip() else ""
+    return base + suffix if base else suffix.lstrip("_")
+
+
 def default_outputs(prefix, folder):
-    """Output paths from the folder and the file prefix (the DSM name by default)."""
-    base = safe_name(prefix)
-    return {key: os.path.join(folder, base + suffix) if folder else ""
+    """Output paths from the folder and the file prefix (empty by default: suffixes only)."""
+    return {key: os.path.join(folder, output_name(prefix, suffix)) if folder else ""
             for key, _label, suffix, _f in OUTPUTS}
 
 
@@ -690,24 +695,6 @@ def cursor_samples():
         "mdt_w_cursor", extra=("", " " + tr("mdt_w_cursor_plant"), " " + tr("mdt_w_cursor_soil")))
 
 
-def suggest_samples():
-    extra = ("", "<br>" + tr("mdt_w2_suggest_stripes", r="88"))
-    return ([tr("mdt_w2_suggest_hint"), tr("mdt_w2_suggest_fail")] +
-            [tr("mdt_w2_suggested", tol="8,88", level="8,888", noise="8,888", f="8,8", fmin="8,8",
-                furrows=tr(k, relief="88,8")) + e
-             for k in ("mdt_w2_suggest_furrows_on", "mdt_w2_suggest_furrows_off") for e in extra])
-
-
-def suggest_text(sug):
-    text = tr("mdt_w2_suggested", tol=fmt(sug["tolerance"], 2), level=fmt(sug["level"], 3),
-              noise=fmt(sug["noise"], 3), f=fmt(sug["factor"], 1), fmin=fmt(sug["smallest_factor"], 1),
-              furrows=tr("mdt_w2_suggest_furrows_on" if sug["furrows"] > 0 else "mdt_w2_suggest_furrows_off",
-                         relief=fmt(100 * sug["furrow_relief"], 1)))
-    if not sug["stripes_ok"]:
-        text += "<br>" + tr("mdt_w2_suggest_stripes", r=fmt(100 * sug["stripe_ratio"], 0))
-    return text
-
-
 def cursor_text(values, plant_height=None):
     if values is None:
         return tr("mdt_w_cursor_hint")
@@ -1193,9 +1180,6 @@ class DtmPage(ZoomMixin, QWizardPage):
         self.fields["furrows"].set_special_text(tr("mdt_w2_furrows_off"))
         self.label_cursor = StableLabel(cursor_samples(), tr("mdt_w_cursor_hint"))
         self.debounce = Debounce(self.compute)
-        self.button_suggest = QPushButton(tr("mdt_suggest"))
-        self.button_suggest.setToolTip(tr("mdt_w2_suggest_tip"))
-        self.text_suggest = StableLabel(suggest_samples(), tr("mdt_w2_suggest_hint"))
         self.combo_method = QComboBox()
         self.combo_method.addItem(tr("mdt_method_opening"), mm.METHOD_OPENING)
         self.combo_method.addItem(tr("mdt_method_slope"), mm.METHOD_SLOPE)
@@ -1238,10 +1222,6 @@ class DtmPage(ZoomMixin, QWizardPage):
             g.addWidget(QLabel("<b>" + tr(f"mdt_w2_{key}") + "</b>"))
             g.addWidget(self.fields[key])
             g.addWidget(self.texts[key])
-        # last, so the room kept for its longest text never pushes the options down
-        g.addSpacing(10)
-        g.addWidget(self.button_suggest)
-        g.addWidget(self.text_suggest)
         visual = QVBoxLayout()
         visual.addLayout(images, 3)
         visual.addWidget(self.profile, 1)
@@ -1256,39 +1236,12 @@ class DtmPage(ZoomMixin, QWizardPage):
         self.overview_dtm.clicked.connect(self.move_window)
         self.overview_dtm.wheeled.connect(self.on_zoom)
         self.combo_colors.currentIndexChanged.connect(self.update_field)
-        self.button_suggest.clicked.connect(self.suggest)
         for field in self.fields.values():
             field.valueChanged.connect(self.debounce.trigger)
         self.combo_method.currentIndexChanged.connect(self.on_method)
         for view in (self.view_dsm, self.view_dtm):
             view.hovered.connect(self.on_hover)
             view.left.connect(lambda: self.label_cursor.setText(tr("mdt_w_cursor_hint")))
-
-    def suggest(self):
-        """
-        "Suggest values" (2.4.0): tolerance from the soil noise, smallest window factor
-        without rows in the DTM plus a margin, and furrow removal, measured in this window
-        (see mdt_math.suggest_parameters). The slope and the method are kept.
-        """
-        w = self.wizard()
-        self.debounce.flush()
-        pv = w.preview
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            sug = mm.suggest_parameters(pv.dsm, np.isfinite(pv.dsm), w.resolution, w.spacing,
-                                        w.row_theta, w.slope, w.method)
-        finally:
-            QApplication.restoreOverrideCursor()
-        self.last_suggestion = sug
-        if not sug.get("ok"):
-            self.text_suggest.setText(tr("mdt_w2_suggest_fail"))
-            return
-        if w.row_theta is None:
-            w.row_theta = sug["theta"]
-        for key, value in (("factor", sug["factor"]), ("tol", sug["tolerance"]), ("furrows", sug["furrows"])):
-            self.fields[key].setValueSilently(value)
-        self.text_suggest.setText(suggest_text(sug))
-        self.compute()
 
     def on_method(self, *_args):
         self.update_slope_special()
@@ -1455,11 +1408,6 @@ class MaskPage(ZoomMixin, QWizardPage):
         self.text_h = StableLabel(sample_texts("mdt_w3_height_low", "mdt_w3_height_mid", "mdt_w3_height_high"))
         self.label_numbers = StableLabel(sample_texts("mdt_w3_numbers"))
         self.label_cursor = StableLabel(cursor_samples(), tr("mdt_w_cursor_hint"))
-        self.button_suggest = QPushButton(tr("mdt_suggest"))
-        self.button_suggest.setToolTip(tr("mdt_w3_suggest_tip"))
-        self.text_suggest = StableLabel(sample_texts("mdt_w3_suggest_text", "mdt_w3_suggest_weak",
-                                                     "mdt_w3_suggest_hint", "mdt_w3_suggest_fail"),
-                                        tr("mdt_w3_suggest_hint"))
         self.histogram = HeightHistogram()
         self.debounce = Debounce(self.update_mask)
 
@@ -1480,9 +1428,6 @@ class MaskPage(ZoomMixin, QWizardPage):
         g.addSpacing(6)
         g.addWidget(QLabel("<b>" + tr("mdt_w3_alpha") + "</b>"))
         g.addWidget(self.field_alpha)
-        g.addSpacing(10)
-        g.addWidget(self.button_suggest)
-        g.addWidget(self.text_suggest)
         visual = QVBoxLayout()
         visual.addLayout(images, 1)
         visual.addWidget(self.label_numbers)
@@ -1498,7 +1443,6 @@ class MaskPage(ZoomMixin, QWizardPage):
         self.field_h.valueChanged.connect(self.debounce.trigger)
         self.field_alpha.valueChanged.connect(self.debounce.trigger)
         self.histogram.clicked.connect(self.field_h.setValue)
-        self.button_suggest.clicked.connect(self.suggest)
         self.view.hovered.connect(self.on_hover)
         self.view.left.connect(lambda: self.label_cursor.setText(tr("mdt_w_cursor_hint")))
         self._bg_key = None
@@ -1515,23 +1459,6 @@ class MaskPage(ZoomMixin, QWizardPage):
         w = self.wizard()
         self.label_cursor.setText(cursor_text(point_values(w.preview, self.view.extent, x, y),
                                               self.field_h.value()))
-
-    def suggest(self):
-        """Minimum plant height by Otsu (1979) on the heights of the window (2.4.0)."""
-        w = self.wizard()
-        self.debounce.flush()
-        pv = w.preview
-        h = pv.c_height[pv.c_valid & np.isfinite(pv.c_height)]
-        top = float(np.percentile(h, 99.5)) if h.size else 0.0
-        thr, sep = mm.otsu_threshold(np.clip(h, 0.0, top)) if h.size else (None, 0.0)
-        if thr is None:
-            self.text_suggest.setText(tr("mdt_w3_suggest_fail"))
-            return
-        value = round(float(np.clip(thr, PLANT_RANGE[0], PLANT_RANGE[1])), 2)
-        self.field_h.setValueSilently(value)
-        self.text_suggest.setText(tr("mdt_w3_suggest_text" if sep >= 0.6 else "mdt_w3_suggest_weak",
-                                     h=fmt(value, 2), sep=fmt(100 * sep, 0)))
-        self.update_mask()
 
     def move_window(self, x, y):
         w = self.wizard()
@@ -1627,10 +1554,10 @@ class OutputPage(QWizardPage):
     def update_paths(self, *_args):
         """Folder or prefix changed: rebuild every file name (each one can still be edited)."""
         folder = self.folder.filePath().strip()
-        prefix = self.prefix.text().strip() or self.wizard().dsm.name()
+        prefix = self.prefix.text().strip()           # empty: only the suffixes (2.4.0)
         for key, path in default_outputs(prefix, folder).items():
             self.files[key].setFilePath(path)
-        self.label_example.setText(tr("mdt_w4_prefix_example", name=safe_name(prefix) + OUTPUTS[0][2]))
+        self.label_example.setText(tr("mdt_w4_prefix_example", name=output_name(prefix, OUTPUTS[0][2])))
 
     def initializePage(self):
         w = self.wizard()
@@ -1639,7 +1566,7 @@ class OutputPage(QWizardPage):
             folder, hint = default_folder(QgsSettings().value(LAST_FOLDER_KEY, ""),
                                           QgsProject.instance().homePath())
             self.label_folder.setText(tr(hint))
-            self.prefix.setText(safe_name(w.dsm.name()))
+            self.prefix.setText("")              # empty by default: suffixes only (2.4.0)
             self.folder.blockSignals(True)
             self.folder.setFilePath(folder)
             self.folder.blockSignals(False)
