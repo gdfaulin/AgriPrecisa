@@ -1295,10 +1295,50 @@ _fb = _mw._LogFeedback()
 _res = _mw.run_mdt_job(_wz, _fb)
 _grp = QgsProject.instance().layerTreeRoot().findGroup(i18n.tr("mdt_group_name"))
 _kids = [n.layer() for n in _grp.findLayers()] if _grp else []
-print("wizard loaded:", [(l.name().split(" | ")[1], l.renderer().type()) for l in _kids])
+print("wizard loaded:", [(l.name(), l.renderer().type()) for l in _kids])
+# 2.4.0: the layers take the file names chosen in step 4, not the DSM name
+if sorted(l.name() for l in _kids) != ["Mascara_planta", "Poligonos_planta", "minha_altura"]:
+    errors.append(f"wizard: layer names should be the file names, got {[l.name() for l in _kids]}")
 if len(_kids) != 3 or os.path.exists(os.path.join(_folder4, "MDT.tif")):
     errors.append("wizard: results not loaded or unchecked output created")
 print("wizard log:", [ln for ln in _fb.lines if "Declividade" in ln or "Polígonos" in ln])
+# 2.4.0: existing output files: replace, save with _n or go back
+_saved = dict(_wz.outputs)
+_asked = []
+
+
+def _answer(choice):
+    def _ask(taken, chosen):
+        _asked.append([os.path.basename(t) for t in taken])
+        return choice
+    return _ask
+
+
+_p4.ask_existing = _answer(_mw.GO_BACK)
+if _p4.validatePage() or not _asked or sorted(_asked[-1]) != ["Mascara_planta.tif", "Poligonos_planta.shp", "minha_altura.tif"]:
+    errors.append(f"wizard step 4: existing files should be reported and Go back should stay ({_asked})")
+_p4.ask_existing = _answer(_mw.OVERWRITE)
+if not _p4.validatePage() or _wz.outputs != _saved:
+    errors.append("wizard step 4: Replace should keep the names")
+open(os.path.join(_folder4, "minha_altura_2.tif"), "w").close()        # _2 taken: next free is _3
+open(os.path.join(_folder4, "Poligonos_planta_3.dbf"), "w").close()   # part of a Shapefile: _3 taken too
+_p4.ask_existing = _answer(_mw.ADD_SUFFIX)
+if not _p4.validatePage():
+    errors.append("wizard step 4: Save with suffix rejected")
+print("with suffix:", {k: os.path.basename(v) for k, v in _wz.outputs.items()})
+if os.path.basename(_wz.outputs["OUT_MASK"]) != "Mascara_planta_4.tif" or \
+        os.path.basename(_wz.outputs["OUT_POLYGONS"]) != "Poligonos_planta_4.shp" or \
+        os.path.basename(_p4.files["OUT_HEIGHT"].filePath()) != "minha_altura_4.tif":
+    errors.append("wizard step 4: suffix should be the next free number, the same for every output")
+if not _mw.file_taken(os.path.join(_folder4, "Poligonos_planta_3.shp")) or _mw.file_taken(os.path.join(_folder4, "nada.tif")):
+    errors.append("wizard step 4: file_taken should see the parts of a Shapefile")
+_n_before = len(_asked)
+_p4.ask_existing = _answer(_mw.GO_BACK)
+if not _p4.validatePage() or len(_asked) != _n_before:
+    errors.append("wizard step 4: new names should not ask again")
+for _k, _v in _saved.items():
+    _p4.files[_k].setFilePath(_v)
+_wz.outputs = dict(_saved)
 # second run with the layers open: released and replaced, no _2 names
 _res2 = _mw.run_mdt_job(_wz, _mw._LogFeedback())
 if os.path.basename(_res2["OUT_MASK"]) != "Mascara_planta.tif" or len(_grp.findLayers()) != 3:
