@@ -379,6 +379,7 @@ def detect_spacing(dsm, valid, gt, min_spacing=0.3, max_spacing=10.0, max_sample
         return None, None, 0.0, None
     theta = float(fine[j]) % math.pi
     # refine direction and period together with the comb amplitude (sharper than the FFT peak)
+
     def comb(theta_, s_):
         u = x * math.cos(theta_) + y * math.sin(theta_)
         prof = _profile(u, vals, step)

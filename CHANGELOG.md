@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.1 (2026)
+- Code cleanup for the plugins.qgis.org validator: no Flake8 warnings left in the plugin folder (ambiguous variable name `l` in `gui/idw_wizard.py`, unused import, missing blank lines, trailing space, continuation indentation in `i18n.py`). No change in behaviour.
+- Regression test: the plugin folder must pass Flake8 (long lines accepted).
+- Help texts reviewed: nothing to change.
+
 ## 2.4.0 (2026)
 - *IDW vector grid*: the **interpolated means** are saved, as chosen in step 4, in **one file** with a column per attribute (default name *Interpolados.shp*) or in **one file per attribute** (named after the attribute, or *[name]_[attribute].shp* when a name is typed). The **Grade Padrão** (*[boundary]_Grade Padrão_[cell]x[cell].shp*) now holds **only the grid**, clipped by the boundary, with the ID 1, 2, 3...; it is written only when the grid is created in step 1. Columns of previous runs are no longer merged: when files already exist, the wizard asks **Replace**, **Keep both** (new files with _2, _3...) or **Go back**. Layers are named after their files followed by the attribute and the IDW parameters. Processing algorithm: new parameters *Interpolated layers* (one file or one per attribute) and *File name*, and a second output, the Grade Padrão.
 - *IDW vector grid*: a cell too small to hold a pixel centre (NULL mean) takes the value of the pixel at its centre, with a note in the final message.

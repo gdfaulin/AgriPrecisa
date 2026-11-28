@@ -30,7 +30,7 @@ from ..core.pipeline import (
     sample_stats,
     style_graduated, rect_to_crs, N_CLASSES, COLOR_RAMP,
 )
-from ..core.idw_math import snap_extent, sample_density, MIN_NEIGHBOURS
+from ..core.idw_math import sample_density, MIN_NEIGHBOURS
 from ..i18n import tr, fmt
 from ..core.paths import (
     default_output_folder, prepare_output_folder, grid_file_name,
@@ -441,7 +441,7 @@ class PointsPage(QWizardPage):
         if not sel:
             QMessageBox.warning(self, tr("p2_title"), tr("p2_err_none"))
             return False
-        bad = sorted({f"{l.name()} ({crs_code(l.crs())})" for l, _ in sel if not crs_in_meters(l.crs())})
+        bad = sorted({f"{lyr.name()} ({crs_code(lyr.crs())})" for lyr, _ in sel if not crs_in_meters(lyr.crs())})
         if bad:
             QMessageBox.warning(self, tr("project_layer_title"), tr("p2_err_crs", layers="\n".join(bad)))
             return False

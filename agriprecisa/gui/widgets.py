@@ -16,6 +16,7 @@ from ..core.idw_math import NODATA, idw_grid, MIN_NEIGHBOURS
 from ..core.pipeline import field_cell_centres
 from ..i18n import tr, fmt
 
+
 class PreviewMap(QWidget):
     """Low-resolution IDW of one attribute, masked by the field boundary."""
 
