@@ -574,8 +574,8 @@ def run_idw_job(job, context, feedback):
         grid_src = job.grid_input
         src_layer = QgsProcessingUtils.mapLayerFromString(grid_src, context) if isinstance(grid_src, str) else grid_src
         if src_layer is not None and hasattr(src_layer, "crs") and src_layer.crs() != crs:
-            grid_src = _run("native:reprojectlayer", {"INPUT": grid_src, "TARGET_CRS": crs,
-                                                     "OUTPUT": "TEMPORARY_OUTPUT"}, context, steps)
+            grid_src = _run("native:reprojectlayer", {
+                "INPUT": grid_src, "TARGET_CRS": crs, "OUTPUT": "TEMPORARY_OUTPUT"}, context, steps)
     else:
         feedback.pushInfo(tr("log_grid"))
         gx0, gy0, gx1, gy1, _, _ = job.cell_grid()

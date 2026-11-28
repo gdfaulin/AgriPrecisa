@@ -158,3 +158,19 @@ def test_help_figures_exist_in_every_language():
                 used += 1
                 assert os.path.isfile(os.path.join(help_dir, lang, src)), f"{key} [{lang}]: {src} missing"
     assert used >= 12
+
+
+def test_plugin_code_passes_flake8():
+    # Regression 2.4.1: the plugins.qgis.org validator showed Flake8 warnings (an ambiguous
+    # variable "l" in gui/idw_wizard.py, an unused import, blank lines). The plugin folder
+    # (what goes in the ZIP) must stay clean; long lines (E501) are accepted.
+    import subprocess
+    import sys
+    import pytest
+    try:
+        import flake8  # noqa: F401
+    except ImportError:
+        pytest.skip("flake8 not installed")
+    out = subprocess.run([sys.executable, "-m", "flake8", "--extend-ignore=E501", PLUGIN],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout

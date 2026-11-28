@@ -257,4 +257,3 @@ def test_furrow_removal_off_keeps_previous_behaviour():
     a = mm.dtm_from_dsm(dsm, window, 0.25, pixel=0.05, spacing=1.5, furrows=0)
     b = mm.dtm_from_dsm(dsm, window, 0.25, pixel=0.05)
     assert np.allclose(a[0], b[0], equal_nan=True)
-

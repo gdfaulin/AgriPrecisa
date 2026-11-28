@@ -30,7 +30,7 @@ from qgis.core import QgsProject
 from qgis.gui import QgsCollapsibleGroupBox
 
 from ..core.idw_math import (
-    snap_extent, sample_density, power_band, suggest_parameters, 
+    snap_extent, sample_density, power_band, suggest_parameters,
     nearest_k_distances, share_beyond_radius, radius_from_knn,
     STUDENT_POWER_MIN, STUDENT_POWER_MAX, STUDENT_RADIUS_MIN, STUDENT_RADIUS_MAX,
     DEFAULT_RADIUS_MULTIPLE, CV_MIN_VALIDATION, CV_MAX_NEIGHBOURS, MIN_NEIGHBOURS,
