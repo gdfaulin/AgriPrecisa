@@ -1066,6 +1066,44 @@ if _wz.furrows != 0.5 or "recomendada" not in _p2.texts["furrows"].text():
     errors.append("wizard step 2: furrow field")
 if float(_np.nanmin(_wz.preview.c_height)) < 0:
     errors.append("wizard step 2: height below 0 with furrow removal")
+# 2.4.0: options stay in place when the explanations change (height of the longest text)
+_wz.resize(1140, 820)
+app.processEvents()
+
+
+def _ypos(widgets):
+    app.processEvents()
+    return [x.mapTo(_p2, x.rect().topLeft()).y() for x in widgets]
+
+
+_watch = [_p2.fields["factor"], _p2.fields["tol"], _p2.fields["slope"], _p2.fields["furrows"], _p2.combo_method]
+_y0 = _ypos(_watch)
+for _key, _vals in (("tol", (0.03, 0.80, 0.25)), ("factor", (1.0, 3.0, 1.5)), ("slope", (20, 0)),
+                    ("furrows", (0.2, 0.9, 0.0))):
+    for _v in _vals:
+        _setf(_p2, _key, _v)
+        if _ypos(_watch) != _y0:
+            errors.append(f"wizard step 2: options moved when {_key} changed to {_v}")
+            break
+_p2.combo_method.setCurrentIndex(1)
+_p2.combo_method.setCurrentIndex(0)
+if _ypos(_watch) != _y0:
+    errors.append("wizard step 2: options moved when the method changed")
+# 2.4.0: "Suggest values" fills factor, tolerance and furrows and explains them, without moving the options
+_p2.button_suggest.click()
+app.processEvents()
+_sg = _p2.last_suggestion
+print("suggested:", {k: round(v, 3) if isinstance(v, float) else v for k, v in _sg.items() if k in ("factor", "tolerance", "furrows", "noise", "smallest_factor", "stripes_ok")})
+if not _sg.get("ok") or abs(_wz.factor - _sg["factor"]) > 1e-9 or abs(_wz.tolerance - _sg["tolerance"]) > 1e-9:
+    errors.append("wizard step 2: suggested values not applied")
+if not (1.0 <= _wz.factor <= 2.0 and 0.02 <= _wz.tolerance <= 0.4) or "Sugestão" not in _p2.text_suggest.text():
+    errors.append(f"wizard step 2: suggestion out of range ({_wz.factor}, {_wz.tolerance})")
+if _ypos(_watch) != _y0:
+    errors.append("wizard step 2: options moved after the suggestion")
+if not (40 < _wz.preview.soil_pct < 80):
+    errors.append("wizard step 2: preview after the suggestion")
+for _key, _v in (("factor", 1.5), ("tol", 0.25), ("furrows", 0.0)):
+    _setf(_p2, _key, _v)
 # 2.4.0: DTM of the whole field beside the whole DSM, grey or RdYlGn with one shared scale
 _fd = _wz.preview.field(_wz)
 _fl = _wz.source.field_low
@@ -1142,6 +1180,20 @@ _hist = _p3.histogram
 print("histogram:", None if _hist.counts is None else (int(_hist.counts.sum()), round(float(_hist.edges[-1]), 2)))
 if _hist.counts is None or int(_hist.counts.sum()) != int((_wz.preview.c_valid & _np.isfinite(_wz.preview.c_height)).sum()):
     errors.append("wizard step 3: histogram of the heights")
+# 2.4.0: "Suggest values" in step 3 (Otsu on the heights) and options that stay in place
+_y3 = [x.mapTo(_p3, x.rect().topLeft()).y() for x in (_p3.field_h, _p3.field_alpha)]
+_p3.button_suggest.click()
+app.processEvents()
+print("step 3 suggestion:", _wz.plant_height, "|", _p3.text_suggest.text()[:70])
+if not (0.3 <= _wz.plant_height <= 1.8) or "Otsu" not in _p3.text_suggest.text():
+    errors.append(f"wizard step 3: suggested minimum height {_wz.plant_height}")
+for _v in (0.05, 2.9, 0.30):
+    _p3.field_h.setValue(_v)
+    _p3.debounce.flush()
+    app.processEvents()
+    if [x.mapTo(_p3, x.rect().topLeft()).y() for x in (_p3.field_h, _p3.field_alpha)] != _y3:
+        errors.append(f"wizard step 3: options moved (minimum height {_v})")
+        break
 _hist.clicked.emit(0.5)
 _p3.debounce.flush()
 if abs(_wz.plant_height - 0.5) > 1e-9 or abs(_hist.threshold - 0.5) > 1e-9:

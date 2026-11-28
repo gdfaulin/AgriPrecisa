@@ -29,7 +29,7 @@ from qgis.PyQt.QtWidgets import (
     QDialog, QWizard, QWizardPage, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QLabel,
     QPushButton, QDoubleSpinBox, QSpinBox, QCheckBox, QMessageBox, QProgressDialog,
     QTextBrowser, QGroupBox, QWidget, QSizePolicy, QScrollArea, QFrame, QToolButton,
-    QComboBox, QLineEdit, QDialogButtonBox, QSplitter,
+    QComboBox, QLineEdit, QDialogButtonBox, QSplitter, QApplication,
 )
 from qgis.core import (
     QgsSettings, QgsProject, QgsRasterLayer, QgsVectorLayer, QgsProcessingContext,
@@ -685,6 +685,29 @@ def point_values(pv, extent, x, y):
     return float(pv.c_dsm[row, col]), float(pv.c_dtm[row, col]), float(pv.c_height[row, col])
 
 
+def cursor_samples():
+    return [tr("mdt_w_cursor_hint")] + sample_texts(
+        "mdt_w_cursor", extra=("", " " + tr("mdt_w_cursor_plant"), " " + tr("mdt_w_cursor_soil")))
+
+
+def suggest_samples():
+    extra = ("", "<br>" + tr("mdt_w2_suggest_stripes", r="88"))
+    return ([tr("mdt_w2_suggest_hint"), tr("mdt_w2_suggest_fail")] +
+            [tr("mdt_w2_suggested", tol="8,88", level="8,888", noise="8,888", f="8,8", fmin="8,8",
+                furrows=tr(k, relief="88,8")) + e
+             for k in ("mdt_w2_suggest_furrows_on", "mdt_w2_suggest_furrows_off") for e in extra])
+
+
+def suggest_text(sug):
+    text = tr("mdt_w2_suggested", tol=fmt(sug["tolerance"], 2), level=fmt(sug["level"], 3),
+              noise=fmt(sug["noise"], 3), f=fmt(sug["factor"], 1), fmin=fmt(sug["smallest_factor"], 1),
+              furrows=tr("mdt_w2_suggest_furrows_on" if sug["furrows"] > 0 else "mdt_w2_suggest_furrows_off",
+                         relief=fmt(100 * sug["furrow_relief"], 1)))
+    if not sug["stripes_ok"]:
+        text += "<br>" + tr("mdt_w2_suggest_stripes", r=fmt(100 * sug["stripe_ratio"], 0))
+    return text
+
+
 def cursor_text(values, plant_height=None):
     if values is None:
         return tr("mdt_w_cursor_hint")
@@ -775,6 +798,77 @@ def scrollable(page, layout):
     return area
 
 
+def sample_texts(*keys, extra=("",)):
+    """
+    Every text a label can show, with long sample numbers in the placeholders, so the label
+    can reserve the height of the longest one (2.4.0).
+    """
+    import string
+    out = []
+    for key in keys:
+        names = {f for _, f, _, _ in string.Formatter().parse(tr(key)) if f}
+        base = tr(key, **{n: "8.888,88" for n in names})
+        out += [base + e for e in extra]
+    return out
+
+
+class StableLabel(QLabel):
+    """
+    Explanation that changes with the values (2.4.0). Its height is the height of the
+    longest text it can show, at the current width, so the options below it never move up
+    or down when a three-line text becomes a two-line one.
+    """
+
+    def __init__(self, candidates=(), text=""):
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.candidates = list(candidates)
+        self._cache = {}
+        self._probe = QLabel()
+        self._probe.setWordWrap(True)
+        self._probe.setTextFormat(Qt.TextFormat.RichText)
+        self._width = None
+
+    def heightForWidth(self, width):
+        return max(super().heightForWidth(width), self.reserved_height(width))
+
+    def reserved_height(self, width):
+        key = (width, self.text())
+        if key in self._cache:
+            return self._cache[key]
+        self._probe.setFont(self.font())
+        heights = [0]
+        for text in self.candidates + [self.text()]:
+            self._probe.setText(text)
+            heights.append(self._probe.heightForWidth(width))
+        self._cache[key] = max(heights)
+        return self._cache[key]
+
+    def fit(self):
+        width = self.contentsRect().width()
+        if width < 40:
+            return
+        self._width = width
+        h = self.reserved_height(width)
+        if h > 0 and h != self.minimumHeight():
+            self.setMinimumHeight(h)
+
+    def setText(self, text):
+        super().setText(text)
+        if text not in self.candidates:          # unexpected longer text: grow, never shrink
+            h = self.reserved_height(self._width) if self._width else 0
+            if h > self.minimumHeight():
+                self.setMinimumHeight(h)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.contentsRect().width() != self._width:
+            self.fit()
+
+
 def _scroll(layout):
     inner = QWidget()
     inner.setLayout(layout)
@@ -794,7 +888,17 @@ def split_visual(page, visual, panel):
     when the window is very small (keeps regression 2.2.0 of ``scrollable`` fixed).
     """
     left, right = _scroll(visual), _scroll(panel)
+    # every widget of the panel keeps its own height: free space goes to the stretch at the
+    # end, never into the rows, so nothing moves when a text above changes
+    for child in right.widget().findChildren(QWidget):
+        if isinstance(child, (QLabel, StepField, QGroupBox, QPushButton, QComboBox)):
+            sp = child.sizePolicy()
+            sp.setVerticalPolicy(QSizePolicy.Policy.Fixed)
+            child.setSizePolicy(sp)
     right.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    # the scroll bar is always there: if it came and went, the panel would change width, the
+    # texts would wrap again and the options would move
+    right.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
     right.setMinimumWidth(right.widget().minimumSizeHint().width() + 24)
     splitter = QSplitter(Qt.Orientation.Horizontal)
     splitter.addWidget(left)
@@ -1080,21 +1184,31 @@ class DtmPage(ZoomMixin, QWizardPage):
         self.combo_colors = QComboBox()
         self.combo_colors.addItem(tr("mdt_w2_colors_gray"), COLOR_GRAY)
         self.combo_colors.addItem(tr("mdt_w2_colors_rdylgn"), COLOR_RDYLGN)
-        self.label_scale = wrap_label()
+        self.label_scale = StableLabel(sample_texts("mdt_w2_scale_gray", "mdt_w2_scale_rdylgn"))
         self.view_dsm = MapView(tr("mdt_w2_view_dsm"))
         self.view_dtm = MapView(tr("mdt_w2_view_dtm"))
         self.zoom_bar = ZoomBar()
         self.profile = ProfileView()
         self.fields = {k: make_field(k) for k in ("factor", "tol", "slope", "furrows")}
         self.fields["furrows"].set_special_text(tr("mdt_w2_furrows_off"))
-        self.label_cursor = wrap_label(tr("mdt_w_cursor_hint"))
+        self.label_cursor = StableLabel(cursor_samples(), tr("mdt_w_cursor_hint"))
         self.debounce = Debounce(self.compute)
+        self.button_suggest = QPushButton(tr("mdt_suggest"))
+        self.button_suggest.setToolTip(tr("mdt_w2_suggest_tip"))
+        self.text_suggest = StableLabel(suggest_samples(), tr("mdt_w2_suggest_hint"))
         self.combo_method = QComboBox()
         self.combo_method.addItem(tr("mdt_method_opening"), mm.METHOD_OPENING)
         self.combo_method.addItem(tr("mdt_method_slope"), mm.METHOD_SLOPE)
-        self.text_method = wrap_label()
-        self.texts = {k: wrap_label() for k in ("factor", "tol", "slope", "furrows")}
-        self.label_numbers = wrap_label()
+        self.text_method = StableLabel(sample_texts("mdt_w2_method_slope_text", "mdt_w2_method_opening_text"))
+        self.texts = {
+            "factor": StableLabel(sample_texts("mdt_w2_factor_low", "mdt_w2_factor_mid", "mdt_w2_factor_high")),
+            "tol": StableLabel(sample_texts("mdt_w2_tol_low", "mdt_w2_tol_mid", "mdt_w2_tol_high")),
+            "slope": StableLabel(sample_texts("mdt_w2_slope_filter", "mdt_w2_slope_auto", "mdt_w2_slope_manual")),
+            "furrows": StableLabel(sample_texts("mdt_w2_furrows_text_off", "mdt_w2_furrows_text_low",
+                                                "mdt_w2_furrows_text_mid", "mdt_w2_furrows_text_high")),
+        }
+        self.label_numbers = StableLabel(sample_texts(
+            "mdt_w2_numbers", extra=("", "<br>" + tr("mdt_w2_warn_low"), "<br>" + tr("mdt_w2_warn_high"))))
 
         # whole field (top) and the window being adjusted (below), all on the left (2.4.0)
         field = QHBoxLayout()
@@ -1124,6 +1238,10 @@ class DtmPage(ZoomMixin, QWizardPage):
             g.addWidget(QLabel("<b>" + tr(f"mdt_w2_{key}") + "</b>"))
             g.addWidget(self.fields[key])
             g.addWidget(self.texts[key])
+        # last, so the room kept for its longest text never pushes the options down
+        g.addSpacing(10)
+        g.addWidget(self.button_suggest)
+        g.addWidget(self.text_suggest)
         visual = QVBoxLayout()
         visual.addLayout(images, 3)
         visual.addWidget(self.profile, 1)
@@ -1138,12 +1256,39 @@ class DtmPage(ZoomMixin, QWizardPage):
         self.overview_dtm.clicked.connect(self.move_window)
         self.overview_dtm.wheeled.connect(self.on_zoom)
         self.combo_colors.currentIndexChanged.connect(self.update_field)
+        self.button_suggest.clicked.connect(self.suggest)
         for field in self.fields.values():
             field.valueChanged.connect(self.debounce.trigger)
         self.combo_method.currentIndexChanged.connect(self.on_method)
         for view in (self.view_dsm, self.view_dtm):
             view.hovered.connect(self.on_hover)
             view.left.connect(lambda: self.label_cursor.setText(tr("mdt_w_cursor_hint")))
+
+    def suggest(self):
+        """
+        "Suggest values" (2.4.0): tolerance from the soil noise, smallest window factor
+        without rows in the DTM plus a margin, and furrow removal, measured in this window
+        (see mdt_math.suggest_parameters). The slope and the method are kept.
+        """
+        w = self.wizard()
+        self.debounce.flush()
+        pv = w.preview
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            sug = mm.suggest_parameters(pv.dsm, np.isfinite(pv.dsm), w.resolution, w.spacing,
+                                        w.row_theta, w.slope, w.method)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.last_suggestion = sug
+        if not sug.get("ok"):
+            self.text_suggest.setText(tr("mdt_w2_suggest_fail"))
+            return
+        if w.row_theta is None:
+            w.row_theta = sug["theta"]
+        for key, value in (("factor", sug["factor"]), ("tol", sug["tolerance"]), ("furrows", sug["furrows"])):
+            self.fields[key].setValueSilently(value)
+        self.text_suggest.setText(suggest_text(sug))
+        self.compute()
 
     def on_method(self, *_args):
         self.update_slope_special()
@@ -1307,9 +1452,14 @@ class MaskPage(ZoomMixin, QWizardPage):
         self.zoom_bar = ZoomBar()
         self.field_h = make_field("height")
         self.field_alpha = make_field("alpha")
-        self.text_h = wrap_label()
-        self.label_numbers = wrap_label()
-        self.label_cursor = wrap_label(tr("mdt_w_cursor_hint"))
+        self.text_h = StableLabel(sample_texts("mdt_w3_height_low", "mdt_w3_height_mid", "mdt_w3_height_high"))
+        self.label_numbers = StableLabel(sample_texts("mdt_w3_numbers"))
+        self.label_cursor = StableLabel(cursor_samples(), tr("mdt_w_cursor_hint"))
+        self.button_suggest = QPushButton(tr("mdt_suggest"))
+        self.button_suggest.setToolTip(tr("mdt_w3_suggest_tip"))
+        self.text_suggest = StableLabel(sample_texts("mdt_w3_suggest_text", "mdt_w3_suggest_weak",
+                                                     "mdt_w3_suggest_hint", "mdt_w3_suggest_fail"),
+                                        tr("mdt_w3_suggest_hint"))
         self.histogram = HeightHistogram()
         self.debounce = Debounce(self.update_mask)
 
@@ -1330,6 +1480,9 @@ class MaskPage(ZoomMixin, QWizardPage):
         g.addSpacing(6)
         g.addWidget(QLabel("<b>" + tr("mdt_w3_alpha") + "</b>"))
         g.addWidget(self.field_alpha)
+        g.addSpacing(10)
+        g.addWidget(self.button_suggest)
+        g.addWidget(self.text_suggest)
         visual = QVBoxLayout()
         visual.addLayout(images, 1)
         visual.addWidget(self.label_numbers)
@@ -1345,6 +1498,7 @@ class MaskPage(ZoomMixin, QWizardPage):
         self.field_h.valueChanged.connect(self.debounce.trigger)
         self.field_alpha.valueChanged.connect(self.debounce.trigger)
         self.histogram.clicked.connect(self.field_h.setValue)
+        self.button_suggest.clicked.connect(self.suggest)
         self.view.hovered.connect(self.on_hover)
         self.view.left.connect(lambda: self.label_cursor.setText(tr("mdt_w_cursor_hint")))
         self._bg_key = None
@@ -1361,6 +1515,23 @@ class MaskPage(ZoomMixin, QWizardPage):
         w = self.wizard()
         self.label_cursor.setText(cursor_text(point_values(w.preview, self.view.extent, x, y),
                                               self.field_h.value()))
+
+    def suggest(self):
+        """Minimum plant height by Otsu (1979) on the heights of the window (2.4.0)."""
+        w = self.wizard()
+        self.debounce.flush()
+        pv = w.preview
+        h = pv.c_height[pv.c_valid & np.isfinite(pv.c_height)]
+        top = float(np.percentile(h, 99.5)) if h.size else 0.0
+        thr, sep = mm.otsu_threshold(np.clip(h, 0.0, top)) if h.size else (None, 0.0)
+        if thr is None:
+            self.text_suggest.setText(tr("mdt_w3_suggest_fail"))
+            return
+        value = round(float(np.clip(thr, PLANT_RANGE[0], PLANT_RANGE[1])), 2)
+        self.field_h.setValueSilently(value)
+        self.text_suggest.setText(tr("mdt_w3_suggest_text" if sep >= 0.6 else "mdt_w3_suggest_weak",
+                                     h=fmt(value, 2), sep=fmt(100 * sep, 0)))
+        self.update_mask()
 
     def move_window(self, x, y):
         w = self.wizard()
