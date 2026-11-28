@@ -62,16 +62,36 @@ grid = QgsVectorLayer(res["OUTPUT"], "g", "ogr")
 names = [fl.name() for fl in grid.fields()]
 print("Processing output:", os.path.basename(res["OUTPUT"]), names, "features:", grid.featureCount())
 print("raster folder:", sorted(os.listdir(os.path.join(tmp, "rasters"))))
-# 1.8.0: single output, the standard grid with ID 1..n and one column per attribute
+# 2.4.0: the means go to Interpolados.shp; the Grade Padrão holds only the grid with its ID
 std_grid = os.path.join(tmp, "rasters", "talhao_Grade Padrão_5x5.shp")
-if os.path.normcase(res["OUTPUT"]) != os.path.normcase(std_grid):
-    errors.append("Processing output should be '<boundary>_Grade Padrão_5x5.shp' in the output folder")
+if os.path.normcase(res["OUTPUT"]) != os.path.normcase(os.path.join(tmp, "rasters", "Interpolados.shp")):
+    errors.append(f"Processing output should be Interpolados.shp, got {os.path.basename(res['OUTPUT'])}")
+if os.path.normcase(res["OUTPUT_GRID"] or "") != os.path.normcase(std_grid):
+    errors.append("Processing should also save '<boundary>_Grade Padrão_5x5.shp'")
 if names != ["id", "argila", "pH"]:
-    errors.append(f"standard grid should hold only id, argila, pH (got {names})")
-_ids = sorted(ft["id"] for ft in grid.getFeatures())
-if _ids != list(range(1, len(_ids) + 1)):
-    errors.append("grid IDs should be numbered 1, 2, 3... without gaps")
-if any("_IDW_" in n for n in os.listdir(os.path.join(tmp, "rasters"))):
+    errors.append(f"Interpolados should hold only id, argila, pH (got {names})")
+_g_only = QgsVectorLayer(std_grid, "gp", "ogr")
+_ids = sorted(ft["id"] for ft in _g_only.getFeatures())
+print("Grade Padrão:", [f.name() for f in _g_only.fields()], len(_ids), "cells")
+if [f.name() for f in _g_only.fields()] != ["id"]:
+    errors.append("the Grade Padrão should hold only the id")
+if _ids != list(range(1, len(_ids) + 1)) or len(_ids) != grid.featureCount():
+    errors.append("grid IDs should be numbered 1, 2, 3... without gaps, one per cell")
+if abs(sum(ft.geometry().area() for ft in _g_only.getFeatures()) - 25000) > 1:
+    errors.append("the Grade Padrão should be clipped by the boundary")
+_g_only = None
+# 2.4.0: one file per attribute with a name typed by the user
+res_each = processing.run("agriprecisa:idw_vector_grid", {
+    "BOUNDARY": boundary, "POINTS": points, "FIELDS": ["argila", "pH"],
+    "TOLERANCE": 50, "POWER": 2, "RADIUS": 0, "PIXEL": 5, "CELL_SIZE": 5,
+    "OUTPUT_MODE": 1, "OUTPUT_NAME": "Area12", "RASTER_FOLDER": os.path.join(tmp, "each")})
+_each = sorted(n for n in os.listdir(os.path.join(tmp, "each")) if n.endswith(".shp"))
+print("one file per attribute:", _each)
+if _each != ["Area12_argila.shp", "Area12_pH.shp", "talhao_Grade Padrão_5x5.shp"]:
+    errors.append(f"one file per attribute: unexpected files {_each}")
+elif [f.name() for f in QgsVectorLayer(os.path.join(tmp, "each", "Area12_pH.shp"), "x", "ogr").fields()] != ["id", "pH"]:
+    errors.append("a file per attribute should hold only id and that attribute")
+if any("_IDW_" in n for n in os.listdir(os.path.join(tmp, "rasters")) if n.endswith(".shp")):
     errors.append("the separate _IDW_ result file should no longer be created")
 if grid.featureCount() == 0:
     errors.append("empty grid")
@@ -99,10 +119,11 @@ boundary.selectAll()
 ctx = QgsProcessingContext(); ctx.setProject(QgsProject.instance())
 from agriprecisa.core.paths import grid_file_name
 grid_path2 = os.path.join(tmp, grid_file_name("talhao", 10))
+out_path2 = os.path.join(tmp, "Interpolados.shp")
 job = IdwJob(QgsProcessingFeatureSourceDefinition(boundary.id(), True),
              features_extent(boundary.getSelectedFeatures()), boundary.crs(),
              [(points, "argila"), (points, "pH")], 50, 2, 100, 3, tmp,
-             grid_path2, "_t", cell_size=10)
+             out_path2, "_t", cell_size=10, grid_path=grid_path2)
 r = run_idw_job(job, ctx, QgsProcessingFeedback())
 print("Wizard pipeline layers:", [l["mean_field"] for l in r["layers"]], "n:", [l["n"] for l in r["layers"]])
 if [l["n"] for l in r["layers"]] != [20, 19]:
@@ -126,9 +147,9 @@ def check_result(path, label):
 
 # cell 10 m, pixel 3 m (not aligned): whole cells, clipped only at the end
 check_result(r["output"], "10x10 cells / 3 m pixel")
-if r["output"] != grid_path2 or any("_IDW_" in n and n.endswith(".shp") for n in os.listdir(tmp)):
-    errors.append("the only result should be '<boundary>_Grade Padrão_10x10.shp'")
-saved = QgsVectorLayer(grid_path2, "g", "ogr")
+if r["output"] != out_path2 or r["grid"] != grid_path2 or r["outputs"] != [out_path2]:
+    errors.append("results should be Interpolados.shp and '<boundary>_Grade Padrão_10x10.shp'")
+saved = QgsVectorLayer(out_path2, "g", "ogr")
 _names = [f.name() for f in saved.fields()]
 _ids = sorted(f["id"] for f in saved.getFeatures())
 print("Standard grid:", os.path.basename(grid_path2), _names, len(_ids), "cells, ids", _ids[:3], "...", _ids[-1:])
@@ -149,48 +170,30 @@ if min(ext.xMinimum() - r_xmin, r_xmax - ext.xMaximum(), ext.yMinimum() - r_ymin
     errors.append("raster should extend at least 100 m beyond the boundary")
 ds = None
 
-# 1.8.0: running again adds columns to the standard grid and keeps the previous ones
-apath = os.path.join(tmp, grid_file_name("append", 10))
+# 2.4.0: the files are replaced (no more merging of columns of previous runs)
+apath = os.path.join(tmp, "append.shp")
 def _run_attrs(attrs, pts=points):
     j = IdwJob(boundary, boundary.extent(), boundary.crs(), [(pts, a) for a in attrs],
                50, 2, 100, 3, tmp, apath, "_a", cell_size=10)
     return run_idw_job(j, ctx, QgsProcessingFeedback())
 _run_attrs(["argila"])
-first_vals = {f["id"]: f["argila"] for f in QgsVectorLayer(apath, "a", "ogr").getFeatures()}
 r_a = _run_attrs(["pH"])
 la = QgsVectorLayer(apath, "a", "ogr")
-print("Append run:", [f.name() for f in la.fields()], "kept:", r_a["kept"])
-if [f.name() for f in la.fields()] != ["id", "pH", "argila"] or r_a["kept"] != ["argila"]:
-    errors.append("a second run should add pH and keep argila")
-elif any(abs(f["argila"] - first_vals[f["id"]]) > 1e-9 for f in la.getFeatures()):
-    errors.append("kept column values should stay attached to the same IDs")
+print("Second run:", [f.name() for f in la.fields()], r_a["grid"])
+if [f.name() for f in la.fields()] != ["id", "pH"] or r_a["grid"] is not None:
+    errors.append("a second run should replace the file; no Grade Padrão without grid_path")
 la = None
-r_a = _run_attrs(["argila"])
-la = QgsVectorLayer(apath, "a", "ogr")
-if [f.name() for f in la.fields()] != ["id", "argila", "pH"]:
-    errors.append("an attribute computed again should replace its column, not create argila_2")
-la = None
-# a file that does not match the grid (e.g. an old whole-cell standard grid) is replaced
-mism = os.path.join(tmp, grid_file_name("mism", 10))
-processing.run("native:creategrid", {"TYPE": 2,
-    "EXTENT": f"{X0-50},{X0+50},{Y0-50},{Y0+50} [EPSG:31982]", "HSPACING": 10, "VSPACING": 10,
-    "HOVERLAY": 0, "VOVERLAY": 0, "CRS": boundary.crs(), "OUTPUT": mism})
-j = IdwJob(boundary, boundary.extent(), boundary.crs(), [(points, "argila")],
-           50, 2, 100, 3, tmp, mism, "_m", cell_size=10)
-r_m = run_idw_job(j, ctx, QgsProcessingFeedback())
-lm = QgsVectorLayer(mism, "m", "ogr")
-print("Mismatch:", [f.name() for f in lm.fields()], r_m["warnings"][:1])
-if [f.name() for f in lm.fields()] != ["id", "argila"] or not any(("substituído" in w or "replaced" in w) for w in r_m["warnings"]):
-    errors.append("an incompatible old file should be replaced with a warning")
-lm = None
 
 # existing grid chosen by the user (here: a 10 m grid covering a larger area)
 big = processing.run("native:creategrid", {"TYPE": 2,
     "EXTENT": f"{X0-200},{X0+400},{Y0-200},{Y0+350} [EPSG:31982]", "HSPACING": 10, "VSPACING": 10,
     "HOVERLAY": 0, "VOVERLAY": 0, "CRS": boundary.crs(), "OUTPUT": "memory:"})["OUTPUT"]
 job_e = IdwJob(boundary, boundary.extent(), boundary.crs(), [(points, "argila"), (points, "pH")],
-               50, 2, 100, 3, tmp, os.path.join(tmp, "existing.shp"), "_e", grid_input=big)
+               50, 2, 100, 3, tmp, os.path.join(tmp, "existing.shp"), "_e", grid_input=big,
+               grid_path=os.path.join(tmp, "nao_deve_existir.shp"))
 r_e = run_idw_job(job_e, ctx, QgsProcessingFeedback())
+if r_e["grid"] is not None or os.path.exists(os.path.join(tmp, "nao_deve_existir.shp")):
+    errors.append("an existing grid should not create a Grade Padrão")
 lyr_e = check_result(r_e["output"], "existing grid")
 # an existing grid chosen by the user keeps its own columns (only generated grids are cleaned)
 if [f.name() for f in lyr_e.fields()][:5] != ["id", "left", "top", "right", "bottom"]:
@@ -241,33 +244,67 @@ for lang in ("pt", "en", "es"):
 class W: power = 2.0; pixel = 10.0
 first = idw_wizard.load_results(r, W)
 group = QgsProject.instance().layerTreeRoot().findGroup(i18n.tr("group_name"))
-print("group children:", [c.name() for c in group.children()])
-if len(group.children()) != 2:
-    errors.append("expected 2 layers in group")
+_children = [c.name() for c in group.children()]
+print("group children:", _children)
+# 2.4.0: one layer per attribute named "[file] | [attribute] | IDW ...", and the Grade Padrão
+if len(_children) != 3 or not _children[0].startswith("Interpolados | argila") or \
+        _children[2] != "talhao_Grade Padrão_10x10":
+    errors.append(f"expected 2 attribute layers named after the file and the Grade Padrão, got {_children}")
 rend = first.renderer()
 if not isinstance(rend, QgsGraduatedSymbolRenderer) or len(rend.ranges()) != 5:
     errors.append("graduated renderer with 5 classes not applied")
 print("classes:", [f"{x.lowerValue():.1f}-{x.upperValue():.1f}" for x in rend.ranges()])
 
-# 1.8.0: before rewriting the standard grid, the wizard removes the layers that read it
-# (they would lock the file on Windows) and loads the kept columns again afterwards
+# before rewriting a file, the wizard removes the layers that read it (they would lock it on Windows)
 removed = idw_wizard.release_output(r["output"])
-print("Released layers:", removed)
 left_over = [l for l in QgsProject.instance().mapLayers().values()
              if l.source().split("|")[0] == r["output"]]
+print("Released layers:", len(removed))
 if len(removed) != 2 or left_over:
-    errors.append("layers reading the standard grid should be removed before rewriting it")
-_j = IdwJob(QgsProcessingFeatureSourceDefinition(boundary.id(), True),
-            features_extent(boundary.getSelectedFeatures()), boundary.crs(),
-            [(points, "pH")], 50, 2, 100, 3, tmp, r["output"], "_w", cell_size=10)
+    errors.append("layers reading the output should be removed before rewriting it")
+# one file per attribute: one layer per file, named "[file] | IDW ..."
+_each_paths = [os.path.join(tmp, "Area_argila.shp"), os.path.join(tmp, "Area_pH.shp")]
+_j = IdwJob(boundary, boundary.extent(), boundary.crs(), [(points, "argila"), (points, "pH")],
+            50, 2, 100, 3, tmp, _each_paths[0], "_w", cell_size=10, attribute_paths=_each_paths)
 _r = run_idw_job(_j, ctx, QgsProcessingFeedback())
 idw_wizard.load_results(_r, W)
-idw_wizard.reload_previous(_r, removed)
-names_now = sorted(l.name() for l in QgsProject.instance().mapLayers().values()
-                   if l.source().split("|")[0] == r["output"])
-print("After rerun:", _r["kept"], names_now)
-if _r["kept"] != ["argila"] or not any(n == removed[0][0] for n in names_now if "argila" in n):
-    errors.append("the layer of the kept column (argila) should be loaded again with its name")
+_names = sorted(l.name() for l in QgsProject.instance().mapLayers().values()
+                if l.source().split("|")[0] in _each_paths)
+print("per attribute layers:", _names)
+if _r["outputs"] != _each_paths or len(_names) != 2 or not all(n.split(" | ")[0] in ("Area_argila", "Area_pH") for n in _names):
+    errors.append("one file per attribute: one layer per file named after it")
+
+# 2.4.0: cells too small to hold a pixel centre take the value of the pixel at their centre
+from qgis.core import QgsRectangle
+tiny = QgsVectorLayer("Polygon?crs=EPSG:31982&field=id:integer", "tiny", "memory")
+_tf = []
+for _k, (_x, _y, _sz) in enumerate([(60, 60, 0.4), (100, 30, 0.3), (0, 0, 200)], start=1):
+    _f = QgsFeature(tiny.fields())
+    _f.setGeometry(QgsGeometry.fromRect(QgsRectangle(X0 + _x, Y0 + _y, X0 + _x + _sz, Y0 + _y + min(_sz, 125))))
+    _f.setAttributes([_k])
+    _tf.append(_f)
+tiny.dataProvider().addFeatures(_tf)
+_jt = IdwJob(boundary, boundary.extent(), boundary.crs(), [(points, "argila")],
+             50, 2, 100, 3, tmp, os.path.join(tmp, "tiny.shp"), "_tiny", grid_input=tiny)
+_rt = run_idw_job(_jt, ctx, QgsProcessingFeedback())
+_vals = {f["id"]: f["argila"] for f in QgsVectorLayer(_rt["output"], "t", "ogr").getFeatures()}
+print("tiny polygons:", _vals, _rt["warnings"][:1])
+if any(v is None or v != v for v in _vals.values()):
+    errors.append("tiny polygons should not end without value")
+# the safety net itself: a NULL mean takes the value of the pixel at the centre of the cell
+from agriprecisa.core.pipeline import fill_empty_means, raster_value_at
+_nl = QgsVectorLayer("Polygon?crs=EPSG:31982&field=id:integer&field=argila:double", "n", "memory")
+_f = QgsFeature(_nl.fields())
+_f.setGeometry(QgsGeometry.fromRect(QgsRectangle(X0 + 60, Y0 + 60, X0 + 60.4, Y0 + 60.4)))
+_f.setAttributes([1, None])
+_nl.dataProvider().addFeatures([_f])
+_info = [{"mean_field": "argila", "raster": _rt["layers"][0]["raster"]}]
+_n_f = fill_empty_means(_nl, _info, ctx)
+_v = next(_nl.getFeatures())["argila"]
+_expected = raster_value_at(_rt["layers"][0]["raster"], X0 + 60.2, Y0 + 60.2)
+print("NULL mean filled:", _n_f, _v, _expected)
+if _n_f != 1 or _v is None or abs(_v - _expected) > 1e-3:
+    errors.append("a NULL mean should take the value of the pixel at the centre")
 
 
 # 3b) Step 2: "name [EPSG:xxxx]" and a warning icon (with tooltip) to the right for non-metric layers
@@ -603,6 +640,36 @@ for lbl in (q3.label_p_text, q3.label_r_text, q3.label_spacing):
 shot4 = os.environ.get("AGRIPRECISA_SHOT4")
 if shot4:
     wz2.grab().save(shot4)
+# 2.4.0: step 4: one file or one file per attribute, optional name, Grade Padrão and existing files
+wz2.next()
+q4 = wz2.currentPage()
+_files = q4.label_files.text()
+print("IDW step 4:", _files)
+if not q4.radio_single.isChecked() or "Interpolados.shp" not in _files or "Grade Padrão" not in _files:
+    errors.append("IDW step 4 should start with one file, Interpolados.shp, and show the Grade Padrão")
+q4.radio_each.setChecked(True)
+q4.edit_name.setText("Area12")
+_out = q4.output_paths()
+print("IDW step 4 per attribute:", sorted(os.path.basename(v) for v in _out.values()))
+if sorted(os.path.basename(v) for k, v in _out.items() if k != "grid") != ["Area12_CE.shp", "Area12_CE2.shp"]:
+    errors.append("IDW step 4: one file per attribute with the name as prefix")
+q4.edit_name.setText("")
+if "em branco" not in q4.edit_name.placeholderText():
+    errors.append("IDW step 4: placeholder should explain the blank name")
+from agriprecisa.core import paths as _pm
+_asked_idw = []
+q4.ask_existing = lambda taken, n: (_asked_idw.append((sorted(os.path.basename(t) for t in taken), n)), _pm.ADD_SUFFIX)[1]
+_first_out = [v for k, v in q4.output_paths().items() if k != "grid"][0]
+open(_first_out, "w").close()                                  # one output already exists
+if not q4.validatePage() or not _asked_idw:
+    errors.append("IDW step 4: an existing file should be reported")
+print("IDW existing:", _asked_idw, [os.path.basename(p) for p in wz2.output_paths], os.path.basename(wz2.grid_path or ""))
+if not all(p.endswith("_2.shp") for p in wz2.output_paths) or not (wz2.grid_path or "").endswith("_2.shp"):
+    errors.append("IDW step 4: Keep both should add _2 to every output, the Grade Padrão included")
+os.remove(_first_out)
+_asked_idw.clear()
+if not q4.validatePage() or _asked_idw or wz2.output_mode != _pm.OUTPUT_PER_ATTRIBUTE:
+    errors.append("IDW step 4: without existing files nothing should be asked")
 wz2.hide()
 
 class _Log(QgsProcessingFeedback):
@@ -1304,25 +1371,26 @@ if len(_kids) != 3 or os.path.exists(os.path.join(_folder4, "MDT.tif")):
 print("wizard log:", [ln for ln in _fb.lines if "Declividade" in ln or "Polígonos" in ln])
 # 2.4.0: existing output files: replace, save with _n or go back
 _saved = dict(_wz.outputs)
+from agriprecisa.core import paths as _paths_mod
 _asked = []
 
 
 def _answer(choice):
-    def _ask(taken, chosen):
+    def _ask(taken, n):
         _asked.append([os.path.basename(t) for t in taken])
         return choice
     return _ask
 
 
-_p4.ask_existing = _answer(_mw.GO_BACK)
+_p4.ask_existing = _answer(_paths_mod.GO_BACK)
 if _p4.validatePage() or not _asked or sorted(_asked[-1]) != ["Mascara_planta.tif", "Poligonos_planta.shp", "minha_altura.tif"]:
     errors.append(f"wizard step 4: existing files should be reported and Go back should stay ({_asked})")
-_p4.ask_existing = _answer(_mw.OVERWRITE)
+_p4.ask_existing = _answer(_paths_mod.OVERWRITE)
 if not _p4.validatePage() or _wz.outputs != _saved:
     errors.append("wizard step 4: Replace should keep the names")
 open(os.path.join(_folder4, "minha_altura_2.tif"), "w").close()        # _2 taken: next free is _3
 open(os.path.join(_folder4, "Poligonos_planta_3.dbf"), "w").close()   # part of a Shapefile: _3 taken too
-_p4.ask_existing = _answer(_mw.ADD_SUFFIX)
+_p4.ask_existing = _answer(_paths_mod.ADD_SUFFIX)
 if not _p4.validatePage():
     errors.append("wizard step 4: Save with suffix rejected")
 print("with suffix:", {k: os.path.basename(v) for k, v in _wz.outputs.items()})
@@ -1333,7 +1401,7 @@ if os.path.basename(_wz.outputs["OUT_MASK"]) != "Mascara_planta_4.tif" or \
 if not _mw.file_taken(os.path.join(_folder4, "Poligonos_planta_3.shp")) or _mw.file_taken(os.path.join(_folder4, "nada.tif")):
     errors.append("wizard step 4: file_taken should see the parts of a Shapefile")
 _n_before = len(_asked)
-_p4.ask_existing = _answer(_mw.GO_BACK)
+_p4.ask_existing = _answer(_paths_mod.GO_BACK)
 if not _p4.validatePage() or len(_asked) != _n_before:
     errors.append("wizard step 4: new names should not ask again")
 for _k, _v in _saved.items():

@@ -278,53 +278,16 @@ def renumbered_cells(layer, crs, field_geom=None, field_engine=None):
     return out
 
 
-def previous_columns(path, ids, new_names):
+def write_standard_grid(layer, path, columns=None):
     """
-    Columns of an existing standard grid at ``path`` that must be kept in the new one:
-    every column except the ID, the automatic grid columns and the attributes computed
-    again now (``new_names``, which are replaced). Values are matched by ID, so the old
-    file must hold exactly the same IDs (same boundary and cell size).
-
-    Returns (fields, {id: [values]}) or None when there is nothing to keep, and the
-    string 'mismatch' when the old file does not fit the new grid.
+    Write ``layer`` (clipped cells) to the Shapefile ``path`` with only the ``columns``
+    named (all when None). An old file is replaced (2.4.0: the wizard asks first).
     """
-    if not path or not os.path.exists(path):
-        return None
-    old = QgsVectorLayer(path, "old", "ogr")
-    if not old.isValid() or old.fields().indexOf(GRID_ID_FIELD) < 0:
-        return "mismatch"
-    keep = [f for f in old.fields()
-            if f.name().lower() not in GRID_AUTO_FIELDS
-            and f.name().lower() not in {n.lower() for n in new_names}]
-    old_ids = set()
-    values = {}
-    for f in old.getFeatures():
-        fid = f[GRID_ID_FIELD]
-        old_ids.add(fid)
-        values[fid] = [f[k.name()] for k in keep]
-    if old_ids != set(ids):
-        return "mismatch"
-    if not keep:
-        return None
+    keep = [f for f in layer.fields() if columns is None or f.name() in columns]
     fields = QgsFields()
-    for k in keep:
-        fields.append(QgsField(k))
-    return fields, values
-
-
-def write_standard_grid(layer, path, kept=None):
-    """
-    Write ``layer`` (clipped cells with ID and the new means) to the Shapefile ``path``,
-    adding the columns kept from the previous file (``kept`` from previous_columns).
-    The old file is replaced.
-    """
-    fields = QgsFields(layer.fields())
-    extra = []
-    if kept:
-        extra_fields, values = kept
-        for f in extra_fields:
-            fields.append(QgsField(f))
-            extra.append(f.name())
+    for f in keep:
+        fields.append(QgsField(f))
+    idx = [layer.fields().indexOf(f.name()) for f in keep]
     mem = QgsVectorLayer(f"MultiPolygon?crs={layer.crs().authid()}", "out", "memory")
     mem.dataProvider().addAttributes(list(fields))
     mem.updateFields()
@@ -335,10 +298,8 @@ def write_standard_grid(layer, path, kept=None):
         if not geom.isMultipart():
             geom.convertToMultiType()
         g.setGeometry(geom)
-        attrs = list(f.attributes())
-        if extra:
-            attrs += values.get(f[GRID_ID_FIELD], [None] * len(extra))
-        g.setAttributes(attrs)
+        attrs = f.attributes()
+        g.setAttributes([attrs[i] for i in idx])
         feats.append(g)
     mem.dataProvider().addFeatures(feats)
     if os.path.exists(path) and not QgsVectorFileWriter.deleteShapeFile(path):
@@ -350,7 +311,7 @@ def write_standard_grid(layer, path, kept=None):
                                                     opts)
     if res[0] != WRITER_NO_ERROR:
         raise QgsProcessingException(tr("err_create_file", path=path) + f"\n{res[1]}")
-    return extra
+    return path
 
 
 class IdwJob:
@@ -362,8 +323,10 @@ class IdwJob:
     boundary_extent: QgsRectangle of the boundary features (boundary CRS)
     boundary_crs   : QgsCoordinateReferenceSystem (projected, metres)
     items          : list of (point_source, field_name)
-    output_path    : path of the standard grid with the means (.shp); when it already
-                     exists, its other columns are kept and the new ones added/replaced
+    output_path    : one file (.shp) with every interpolated attribute (2.4.0: default name
+                     Interpolados.shp); an existing file is replaced
+    attribute_paths: optional list of paths, one per item: one file per attribute instead
+                     of ``output_path`` (2.4.0)
     raster_folder  : folder for the interpolated GeoTIFFs
     stamp          : text added to raster file names (avoids overwriting)
     params         : optional list of (power, radius) or (power, radius, max_neighbours),
@@ -375,7 +338,9 @@ class IdwJob:
     cell_size      : side of the vector grid cells (default: pixel size)
     grid_input     : existing polygon grid to use instead of generating one (only the
                      cells touching the boundary are used)
-    grid_path      : ignored (kept for compatibility: the standard grid is the output)
+    grid_path      : path of the Grade Padrão: only the generated grid, clipped by the
+                     boundary, with the ID 1, 2, 3... (2.4.0); not written when None or
+                     when an existing grid is used
     reuse_grid     : ignored (the grid is generated again, identical, at every run)
     """
 
@@ -383,7 +348,7 @@ class IdwJob:
                  tolerance, power, radius, pixel, raster_folder, output_path, stamp="",
                  params=None, cell_size=None, grid_input=None, grid_path=None,
                  reuse_grid=False, min_neighbours=MIN_NEIGHBOURS,
-                 max_neighbours=DEFAULT_MAX_NEIGHBOURS):
+                 max_neighbours=DEFAULT_MAX_NEIGHBOURS, attribute_paths=None):
         self.boundary_input = boundary_input
         self.boundary_extent = boundary_extent
         self.boundary_crs = boundary_crs
@@ -408,6 +373,9 @@ class IdwJob:
         self.grid_input = grid_input
         self.grid_path = grid_path
         self.reuse_grid = bool(reuse_grid)
+        if attribute_paths is not None and len(attribute_paths) != len(items):
+            raise ValueError("attribute_paths must have one path per item")
+        self.attribute_paths = attribute_paths
 
     def grid(self):
         """Raster grid: boundary extent plus RASTER_MARGIN, snapped to the pixel size."""
@@ -418,6 +386,66 @@ class IdwJob:
         """Vector grid extent: boundary extent snapped outward to the cell size."""
         e = self.boundary_extent
         return snap_extent(e.xMinimum(), e.yMinimum(), e.xMaximum(), e.yMaximum(), self.cell_size)
+
+
+def raster_value_at(path, x, y):
+    """Value of the pixel of the GeoTIFF ``path`` that contains (x, y), or None."""
+    from osgeo import gdal
+    ds = gdal.Open(path)
+    if ds is None:
+        return None
+    gt = ds.GetGeoTransform()
+    col = int((x - gt[0]) / gt[1])
+    row = int((y - gt[3]) / gt[5])
+    if not (0 <= col < ds.RasterXSize and 0 <= row < ds.RasterYSize):
+        return None
+    band = ds.GetRasterBand(1)
+    value = float(band.ReadAsArray(col, row, 1, 1)[0, 0])
+    nodata = band.GetNoDataValue()
+    if value != value or (nodata is not None and value == nodata):
+        return None
+    return value
+
+
+def is_null(value):
+    """NULL of any PyQGIS version (None, QVariant NULL) or NaN."""
+    if value is None or (hasattr(value, "isNull") and value.isNull()):
+        return True
+    try:
+        return value != value
+    except TypeError:
+        return False
+
+
+def fill_empty_means(layer_ref, layers, context):
+    """
+    Cells whose mean is NULL (no pixel centre inside: polygons smaller than a pixel, slivers
+    of an existing grid) take the value of the pixel at their centre (2.4.0). Returns the
+    number of cells filled.
+    """
+    layer = QgsProcessingUtils.mapLayerFromString(layer_ref, context) if isinstance(layer_ref, str) else layer_ref
+    if layer is None:
+        return 0
+    idx = {info["mean_field"]: layer.fields().indexOf(info["mean_field"]) for info in layers}
+    changes, filled = {}, 0
+    for f in layer.getFeatures():
+        geom = f.geometry()
+        if geom is None or geom.isEmpty():
+            continue
+        centre = None
+        for info in layers:
+            if not is_null(f[info["mean_field"]]):
+                continue
+            if centre is None:
+                centre = geom.centroid().asPoint()
+            value = raster_value_at(info["raster"], centre.x(), centre.y())
+            if value is not None:
+                changes.setdefault(f.id(), {})[idx[info["mean_field"]]] = value
+        if f.id() in changes:
+            filled += 1
+    if changes:
+        layer.dataProvider().changeAttributeValues(changes)
+    return filled
 
 
 def fallback_share_in_field(used_fallback, xmin, ymax, res, field_geom, field_engine):
@@ -453,8 +481,9 @@ def _run(alg, params, context, feedback):
 def run_idw_job(job, context, feedback):
     """
     Run the workflow. Returns a dict:
-      output    -> path of the standard grid (clipped cells, ID and one column per attribute)
-      kept      -> names of the columns kept from a previous run
+      output    -> first file with the means; outputs -> every file written (2.4.0)
+      grid      -> path of the Grade Padrão (only the grid) or None
+      kept      -> always empty (columns of previous runs are no longer merged, 2.4.0)
       layers    -> list of dicts {prefix, field, label, mean_field, raster, n, power, radius}
       warnings  -> list of messages
     Raises QgsProcessingException on error or cancellation.
@@ -493,7 +522,8 @@ def run_idw_job(job, context, feedback):
         field_engine.prepareGeometry()
 
     # 1) IDW for each field, over the boundary extent plus a safety margin
-    for (source, field), prefix, (power, radius, max_n) in zip(job.items, prefixes, job.params):
+    for idx, ((source, field), prefix, (power, radius, max_n)) in enumerate(
+            zip(job.items, prefixes, job.params)):
         steps.setCurrentStep(step)
         step += 1
         label = f"{field} ({name_of(source)})"
@@ -527,7 +557,7 @@ def run_idw_job(job, context, feedback):
             job.raster_folder,
             f"IDW_{safe_name(name_of(source), 25)}_{safe_name(field, 25)}{job.stamp}.tif")
         write_geotiff(raster, grid, xmin, ymax, res, crs)
-        layers.append({"prefix": prefix, "field": field, "label": label,
+        layers.append({"prefix": prefix, "field": field, "label": label, "item": idx,
                        "raster": raster, "n": len(zs), "power": power, "radius": radius,
                        "max_neighbours": max_n, "min_neighbours": job.min_neighbours,
                        "fallback_pct": fallback_pct})
@@ -601,6 +631,13 @@ def run_idw_job(job, context, feedback):
     current = _run("native:refactorfields", {"INPUT": current, "FIELDS_MAPPING": mapping,
                                              "OUTPUT": "TEMPORARY_OUTPUT"}, context, steps)
 
+    # 3b) 2.4.0: a polygon too small to hold any pixel centre gets no mean (NULL); it takes
+    #     the value of the pixel at its centre instead
+    filled = fill_empty_means(current, layers, context)
+    if filled:
+        warnings.append(tr("warn_centre_value", n=filled))
+        feedback.pushInfo(warnings[-1])
+
     # 4) Only now clip the cells by the boundary (values already computed on whole cells)
     steps.setCurrentStep(step)
     feedback.pushInfo(tr("log_clip"))
@@ -608,22 +645,27 @@ def run_idw_job(job, context, feedback):
                                    "OUTPUT": "TEMPORARY_OUTPUT"}, context, steps)
     clipped_layer = QgsProcessingUtils.mapLayerFromString(clipped, context)
 
-    # 5) Single output: the standard grid. Columns of a previous run are kept (matched by
-    #    ID); the attributes computed now are added or replaced.
-    kept = None
-    if clipped_layer.fields().indexOf(GRID_ID_FIELD) >= 0:
-        ids = [f[GRID_ID_FIELD] for f in clipped_layer.getFeatures()]
-        kept = previous_columns(job.output_path, ids, [i["mean_field"] for i in layers])
-        if kept == "mismatch":
-            warnings.append(tr("warn_grid_replaced", name=os.path.basename(job.output_path)))
-            kept = None
-    elif os.path.exists(job.output_path):
-        warnings.append(tr("warn_grid_replaced", name=os.path.basename(job.output_path)))
-    kept_names = write_standard_grid(clipped_layer, job.output_path, kept)
-    if kept_names:
-        feedback.pushInfo(tr("log_grid_kept", cols=", ".join(kept_names)))
-    feedback.pushInfo(tr("log_grid_saved", path=os.path.basename(job.output_path)))
+    # 5) Outputs (2.4.0): the Grade Padrão with only the grid (generated grid only), and the
+    #    interpolated means in one file or in one file per attribute
+    means = [i["mean_field"] for i in layers]
+    base = [f.name() for f in clipped_layer.fields() if f.name() not in means]
+    grid_out = None
+    if generated and job.grid_path:
+        grid_out = write_standard_grid(clipped_layer, job.grid_path, base)
+        feedback.pushInfo(tr("log_grid_saved", path=os.path.basename(grid_out)))
+    outputs = []
+    if job.attribute_paths is None:
+        outputs.append(write_standard_grid(clipped_layer, job.output_path))
+        for info in layers:
+            info["output"] = job.output_path
+    else:
+        for info in layers:
+            path = job.attribute_paths[info["item"]]
+            outputs.append(write_standard_grid(clipped_layer, path, base + [info["mean_field"]]))
+            info["output"] = path
+    for path in outputs:
+        feedback.pushInfo(tr("log_output_saved", path=os.path.basename(path)))
 
     steps.setCurrentStep(2 * n_items + 5)
-    return {"output": job.output_path, "kept": kept_names, "layers": layers,
-            "warnings": warnings}
+    return {"output": outputs[0], "outputs": outputs, "grid": grid_out, "kept": [],
+            "layers": layers, "warnings": warnings}

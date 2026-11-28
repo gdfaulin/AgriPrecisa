@@ -5,6 +5,7 @@ import os
 
 from qgis.PyQt.QtGui import QIcon
 from qgis.core import (
+    QgsProcessingParameterEnum, QgsProcessingParameterString,
     QgsProcessingAlgorithm, QgsProcessingException, QgsProcessingParameterFeatureSource,
     QgsProcessingParameterField, QgsProcessingParameterNumber,
     QgsProcessingParameterFolderDestination, QgsProcessingOutputVectorLayer,
@@ -19,7 +20,7 @@ from ..core.pipeline import (
 )
 from ..core.idw_math import (coverage_distances, suggest_parameters, CV_MIN_VALIDATION,
                              MIN_NEIGHBOURS, DEFAULT_MAX_NEIGHBOURS)
-from ..core.paths import grid_file_name
+from ..core.paths import grid_file_name, interpolated_file_names, OUTPUT_SINGLE
 from ..i18n import tr
 
 ICON = os.path.join(os.path.dirname(os.path.dirname(__file__)), "icon.png")
@@ -73,7 +74,10 @@ class IdwGridAlgorithm(QgsProcessingAlgorithm):
     CELL_SIZE = "CELL_SIZE"
     GRID = "GRID"
     RASTER_FOLDER = "RASTER_FOLDER"
+    OUTPUT_MODE = "OUTPUT_MODE"
+    OUTPUT_NAME = "OUTPUT_NAME"
     OUTPUT = "OUTPUT"
+    OUTPUT_GRID = "OUTPUT_GRID"
 
     def createInstance(self):
         return IdwGridAlgorithm()
@@ -129,8 +133,14 @@ class IdwGridAlgorithm(QgsProcessingAlgorithm):
             self.GRID, tr("alg_p_grid"), [SRC_POLYGON], optional=True))
         self.addParameter(QgsProcessingParameterFolderDestination(
             self.RASTER_FOLDER, tr("alg_p_folder")))
-        # single output, like the wizard: the standard grid saved in the output folder
+        # 2.4.0: interpolated layers in one file or one file per attribute, with a name
+        self.addParameter(QgsProcessingParameterEnum(
+            self.OUTPUT_MODE, tr("alg_p_out_mode"), options=[tr("p4_out_single"), tr("p4_out_each")],
+            defaultValue=OUTPUT_SINGLE))
+        self.addParameter(QgsProcessingParameterString(
+            self.OUTPUT_NAME, tr("alg_p_out_name"), defaultValue="", optional=True))
         self.addOutput(QgsProcessingOutputVectorLayer(self.OUTPUT, tr("alg_p_output"), SRC_POLYGON))
+        self.addOutput(QgsProcessingOutputVectorLayer(self.OUTPUT_GRID, tr("alg_p_output_grid"), SRC_POLYGON))
 
     def processAlgorithm(self, parameters, context, feedback):
         boundary = self.parameterAsSource(parameters, self.BOUNDARY, context)
@@ -180,9 +190,15 @@ class IdwGridAlgorithm(QgsProcessingAlgorithm):
             cell = typical_cell_size(grid_src) or cell
         elif pixel > cell:
             raise QgsProcessingException(tr("alg_err_pixel_cell", pixel=f"{pixel:g}", cell=f"{cell:g}"))
-        # single output: [boundary]_Grade Padrão_[c]x[c].shp in the output folder; columns of a
-        # previous run are kept and the attributes of this run are added or replaced
-        output = os.path.join(folder, grid_file_name(boundary.sourceName(), cell))
+        # 2.4.0: Interpolados.shp (or [name].shp), or one file per attribute ([name]_[attribute]
+        # or [attribute].shp); the Grade Padrão holds only the generated grid with its ID.
+        # Existing files are replaced, as usual in the Processing Toolbox.
+        mode = self.parameterAsEnum(parameters, self.OUTPUT_MODE, context)
+        name = self.parameterAsString(parameters, self.OUTPUT_NAME, context)
+        outputs = [os.path.join(folder, n) for n in interpolated_file_names(mode, name, fields)]
+        output = outputs[0]
+        grid_path = None if grid_input is not None else os.path.join(
+            folder, grid_file_name(boundary.sourceName(), cell))
 
         job = IdwJob(
             params=params,
@@ -200,20 +216,29 @@ class IdwGridAlgorithm(QgsProcessingAlgorithm):
             pixel=pixel,
             raster_folder=folder,
             output_path=output,
+            grid_path=grid_path,
+            attribute_paths=None if mode == OUTPUT_SINGLE else outputs,
         )
         result = run_idw_job(job, context, feedback)
 
-        if result["layers"]:
+        loaded = set()
+        for info in result["layers"]:
+            path = info["output"]
+            if path in loaded:
+                continue
+            loaded.add(path)
             details = QgsProcessingContext.LayerDetails(
-                os.path.splitext(os.path.basename(output))[0], context.project(), self.OUTPUT)
-            details.setPostProcessor(_StylePostProcessor.create(result["layers"][0]["mean_field"]))
-            context.addLayerToLoadOnCompletion(output, details)
-        if result.get("kept"):
-            feedback.pushInfo(tr("log_grid_kept", cols=", ".join(result["kept"])))
+                os.path.splitext(os.path.basename(path))[0], context.project(), self.OUTPUT)
+            details.setPostProcessor(_StylePostProcessor.create(info["mean_field"]))
+            context.addLayerToLoadOnCompletion(path, details)
+        if result.get("grid"):
+            context.addLayerToLoadOnCompletion(result["grid"], QgsProcessingContext.LayerDetails(
+                os.path.splitext(os.path.basename(result["grid"]))[0], context.project(), self.OUTPUT_GRID))
 
         for info in result["layers"]:
             feedback.pushInfo(tr("done_line", label=info["label"], n=info["n"]))
-        return {self.OUTPUT: output, self.RASTER_FOLDER: folder}
+        return {self.OUTPUT: result["output"], self.OUTPUT_GRID: result.get("grid"),
+                self.RASTER_FOLDER: folder}
 
     def cross_validated_params(self, boundary, points, fields, extent, tolerance,
                                power, radius, max_n, context, feedback):

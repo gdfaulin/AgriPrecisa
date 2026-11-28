@@ -41,6 +41,8 @@ from ..core import mdt_math as mm
 from ..core.compat import LAYER_FILTER_RASTER
 from ..i18n import tr, fmt, current_language
 from .step_field import StepField, Debounce
+from .existing_files import ask_existing, resolve_existing
+from ..core.paths import file_taken  # noqa: F401  (kept for the tests)
 from ..processing_provider.alg_dtm_rows import (
     style_pseudocolor, style_plant_mask, style_plant_polygons,
 )
@@ -96,34 +98,6 @@ def default_outputs(prefix, folder):
     """Output paths from the folder and the file prefix (empty by default: suffixes only)."""
     return {key: os.path.join(folder, output_name(prefix, suffix)) if folder else ""
             for key, _label, suffix, _f in OUTPUTS}
-
-
-SHAPE_SIDECARS = (".shp", ".shx", ".dbf", ".prj", ".cpg", ".qpj")
-OVERWRITE, ADD_SUFFIX, GO_BACK = 0, 1, 2
-
-
-def file_taken(path):
-    """True when the output file (or, for a Shapefile, any of its parts) already exists."""
-    stem, ext = os.path.splitext(path)
-    if ext.lower() == ".shp":
-        return any(os.path.exists(stem + e) for e in SHAPE_SIDECARS)
-    return os.path.exists(path)
-
-
-def with_suffix(path, n):
-    stem, ext = os.path.splitext(path)
-    return f"{stem}_{n}{ext}"
-
-
-def next_free_suffix(paths):
-    """
-    Smallest number n (from 2) such that no output with "_n" before the extension exists
-    yet (2.4.0). The same number goes on every output, so the files of one run stay together.
-    """
-    n = 2
-    while any(file_taken(with_suffix(p, n)) for p in paths):
-        n += 1
-    return n
 
 
 def layer_name(path):
@@ -1538,25 +1512,9 @@ class OutputPage(QWizardPage):
             tr("mdt_w4_furrows_on", f=fmt(w.furrows, 2), sigma=fmt(w.furrows * w.spacing, 2)),
             h=fmt(w.plant_height, 2)))
 
-    def ask_existing(self, taken, chosen):
-        """
-        Some output files already exist (2.4.0): replace them, save every output with the
-        next free number ("_2", "_3"...) or go back to change the names.
-        """
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle(tr("mdt_wizard_title"))
-        box.setTextFormat(Qt.TextFormat.RichText)
-        names = "<br>".join(os.path.basename(p) for p in taken)
-        n = next_free_suffix(list(chosen.values()))
-        box.setText(tr("mdt_w4_exists", names=names, n=n))
-        b_replace = box.addButton(tr("mdt_w4_replace"), QMessageBox.ButtonRole.DestructiveRole)
-        b_suffix = box.addButton(tr("mdt_w4_add_suffix", n=n), QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(tr("mdt_w4_go_back"), QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(b_suffix)
-        box.exec()
-        clicked = box.clickedButton()
-        return OVERWRITE if clicked is b_replace else ADD_SUFFIX if clicked is b_suffix else GO_BACK
+    def ask_existing(self, taken, n):
+        """Some output files already exist (2.4.0): replace, save with "_n" or go back."""
+        return ask_existing(self, tr("mdt_wizard_title"), taken, n)
 
     def chosen(self):
         return {key: self.files[key].filePath().strip() for key, *_ in OUTPUTS
@@ -1584,16 +1542,13 @@ class OutputPage(QWizardPage):
             if not folder or not os.access(folder, os.W_OK):
                 QMessageBox.warning(self, tr("mdt_wizard_title"), tr("mdt_w4_err_folder", path=path))
                 return False
-        taken = [chosen[k] for k in chosen if file_taken(chosen[k])]
-        if taken:
-            choice = self.ask_existing(taken, chosen)
-            if choice == GO_BACK:
-                return False
-            if choice == ADD_SUFFIX:
-                n = next_free_suffix(list(chosen.values()))
-                for key in chosen:
-                    chosen[key] = with_suffix(chosen[key], n)
-                    self.files[key].setFilePath(chosen[key])
+        resolved = resolve_existing(chosen, self.ask_existing)
+        if resolved is None:
+            return False
+        if resolved != chosen:
+            for key, path in resolved.items():
+                self.files[key].setFilePath(path)
+        chosen = resolved
         w = self.wizard()
         w.outputs = chosen
         folder = self.folder.filePath().strip()

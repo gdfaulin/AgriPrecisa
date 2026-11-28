@@ -28,10 +28,11 @@ Os complementos são usados em aula (por exemplo, Laboratório de Agricultura de
 agriprecisa/                pasta do complemento (é o que vai no ZIP)
   metadata.txt              versão, changelog, metadados do repositório do QGIS
   core/idw_math.py          matemática pura, sem QGIS (IDW com mínimo e máximo de vizinhas, cobertura, validação cruzada; testada com pytest)
-  core/pipeline.py          fluxo IDW (retângulo + 100 m) > células inteiras (só ID 1..n) > estatística zonal > recorte > Grade Padrão única
+  core/pipeline.py          fluxo IDW (retângulo + 100 m) > células inteiras (só ID 1..n) > estatística zonal (média; célula sem centro de pixel usa o pixel do centro) > recorte > médias em um arquivo (Interpolados.shp) ou um por atributo, e Grade Padrão só com a grade (2.4.0)
   core/mdt_math.py          MDT e altura de plantas em culturas em linhas: matemática pura (abertura morfológica, filtro por declividade de Vosselman, correção de declividade, remoção de sulcos, solo, suavização, máscara e manchas de planta, detecção do espaçamento, valores por cultura; testada com pytest)
   core/compat.py            constantes compatíveis com QGIS 3.x e 4.x
-  core/paths.py             pasta de saída padrão, nomes de arquivos (Grade Padrão) e de campos Shapefile
+  core/paths.py             pasta de saída padrão, nomes de arquivos (Grade Padrão, Interpolados, um por atributo), arquivos existentes (próximo sufixo livre) e campos Shapefile
+  gui/existing_files.py     aviso de arquivos existentes das duas ferramentas: Substituir, Manter ambos (_2, _3...) ou Voltar
   gui/idw_wizard.py         assistente em 4 etapas (Etapas 1 e 2 com painel fixo de explicação à direita)
   gui/params_page.py        Etapa 3: P, raio em Avançado, vizinhas na tabela, ajuste automático
   gui/widgets.py            prévia do mapa

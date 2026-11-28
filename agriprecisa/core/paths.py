@@ -116,3 +116,56 @@ def free_output_path(path):
     while os.path.exists(f"{base}_{n}{ext}"):
         n += 1
     return f"{base}_{n}{ext}"
+
+
+# ---------------------------------------------------------------------------
+# Output files of the interpolation (2.4.0) and files that already exist
+# ---------------------------------------------------------------------------
+INTERPOLATED_DEFAULT = "Interpolados"
+OUTPUT_SINGLE, OUTPUT_PER_ATTRIBUTE = 0, 1
+SHAPE_PARTS = (".shp", ".shx", ".dbf", ".prj", ".cpg", ".qpj")
+OVERWRITE, ADD_SUFFIX, GO_BACK = 0, 1, 2
+
+
+def interpolated_file_names(mode, name, attributes):
+    """
+    File names (.shp) of the interpolated layers. One file: the typed name, or
+    'Interpolados' when blank. One file per attribute: '[name]_[attribute]', or only the
+    attribute name when blank; repeated names get _2, _3...
+    """
+    name = str(name or "").strip()
+    if mode == OUTPUT_SINGLE:
+        return [sanitize_file_name(name or INTERPOLATED_DEFAULT) + ".shp"]
+    out, used = [], set()
+    for attr in attributes:
+        base = sanitize_file_name(f"{name}_{attr}" if name else str(attr))
+        cand, k = base, 2
+        while cand.lower() in used:
+            cand, k = f"{base}_{k}", k + 1
+        used.add(cand.lower())
+        out.append(cand + ".shp")
+    return out
+
+
+def file_taken(path):
+    """True when the file (or, for a Shapefile, any of its parts) already exists."""
+    stem, ext = os.path.splitext(path)
+    if ext.lower() == ".shp":
+        return any(os.path.exists(stem + e) for e in SHAPE_PARTS)
+    return os.path.exists(path)
+
+
+def with_suffix(path, n):
+    stem, ext = os.path.splitext(path)
+    return f"{stem}_{n}{ext}"
+
+
+def next_free_suffix(paths):
+    """
+    Smallest number n (from 2) such that no file with "_n" before the extension exists;
+    the same number goes on every output, so the files of one run stay together.
+    """
+    n = 2
+    while any(file_taken(with_suffix(p, n)) for p in paths):
+        n += 1
+    return n

@@ -88,3 +88,30 @@ def test_free_output_path_locked_file_gets_next_free_name(tmp_path):
         assert _paths.file_locked(str(p))
         assert _paths.free_output_path(str(p)) == str(tmp_path / "MDT_3.tif")
     assert p.read_bytes() == b"x"
+
+
+# 2.4.0: names of the interpolated files and files that already exist
+def test_interpolated_file_names():
+    from agriprecisa.core.paths import interpolated_file_names, OUTPUT_SINGLE, OUTPUT_PER_ATTRIBUTE
+    assert interpolated_file_names(OUTPUT_SINGLE, "", ["argila", "pH"]) == ["Interpolados.shp"]
+    assert interpolated_file_names(OUTPUT_SINGLE, "  Area 12 ", ["argila"]) == ["Area 12.shp"]
+    assert interpolated_file_names(OUTPUT_PER_ATTRIBUTE, "", ["argila", "pH"]) == ["argila.shp", "pH.shp"]
+    assert interpolated_file_names(OUTPUT_PER_ATTRIBUTE, "Area12", ["argila", "pH"]) == \
+        ["Area12_argila.shp", "Area12_pH.shp"]
+    # the same attribute from two point layers: the second file gets _2
+    assert interpolated_file_names(OUTPUT_PER_ATTRIBUTE, "", ["pH", "pH"]) == ["pH.shp", "pH_2.shp"]
+    assert interpolated_file_names(OUTPUT_PER_ATTRIBUTE, "", ["a/b"]) == ["a_b.shp"]
+
+
+def test_existing_files_and_next_free_suffix(tmp_path):
+    from agriprecisa.core.paths import file_taken, next_free_suffix, with_suffix
+    shp = str(tmp_path / "Interpolados.shp")
+    assert not file_taken(shp)
+    (tmp_path / "Interpolados.dbf").write_text("")          # one part of a Shapefile is enough
+    assert file_taken(shp)
+    assert with_suffix(shp, 2).endswith("Interpolados_2.shp")
+    tif = str(tmp_path / "MDT.tif")
+    assert next_free_suffix([shp, tif]) == 2
+    (tmp_path / "MDT_2.tif").write_text("")
+    (tmp_path / "Interpolados_3.shx").write_text("")
+    assert next_free_suffix([shp, tif]) == 4                 # the same number for every file
