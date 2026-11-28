@@ -1147,7 +1147,7 @@ _wz.next()
 _p3 = _wz.currentPage()
 app.processEvents()
 _check_buttons(3)
-_check_fixed_drawings(_p3, [_p3.overview, _p3.view, _p3.histogram], 3)
+_check_fixed_drawings(_p3, [_p3.overview, _p3.view], 3)
 _ov = _p3.view.overlay
 if _p3.view.image is None or _ov is None:
     errors.append("wizard step 3: mask preview not shown")
@@ -1160,11 +1160,9 @@ if "<b>0" not in _txt1 or _txt0 == _txt1:
     errors.append("wizard step 3: minimum height does not change the mask")
 _p3.field_h.setValue(0.30)
 _p3.debounce.flush()
-# 2.4.0: histogram of the heights; a click sets the minimum height
-_hist = _p3.histogram
-print("histogram:", None if _hist.counts is None else (int(_hist.counts.sum()), round(float(_hist.edges[-1]), 2)))
-if _hist.counts is None or int(_hist.counts.sum()) != int((_wz.preview.c_valid & _np.isfinite(_wz.preview.c_height)).sum()):
-    errors.append("wizard step 3: histogram of the heights")
+# 2.4.0: the histogram of the heights was tried and removed at the author's request
+if hasattr(_p3, "histogram"):
+    errors.append("wizard step 3: the histogram should be gone")
 # 2.4.0: options stay in place when the explanation of the minimum height changes
 app.processEvents()
 _y3 = [x.mapTo(_p3, x.rect().topLeft()).y() for x in (_p3.field_h, _p3.field_alpha)]
@@ -1178,10 +1176,6 @@ for _v in (0.05, 2.9, 0.30):
     if [x.mapTo(_p3, x.rect().topLeft()).y() for x in (_p3.field_h, _p3.field_alpha)] != _y3:
         errors.append(f"wizard step 3: options moved (minimum height {_v})")
         break
-_hist.clicked.emit(0.5)
-_p3.debounce.flush()
-if abs(_wz.plant_height - 0.5) > 1e-9 or abs(_hist.threshold - 0.5) > 1e-9:
-    errors.append("wizard step 3: click on the histogram should set the minimum height")
 _p3.field_h.setValue(0.30)
 _p3.debounce.flush()
 _ext = _p3.view.extent

@@ -8,7 +8,7 @@ AgriPrecisa: step-by-step wizard for "DTM and plant height in row crops".
    numeric fields and step buttons (2.4.0) for the window factor, the soil tolerance, the
    slope (0 = automatic) and the furrow removal.
 3. Plant mask: translucent mask over the RGB (or the DSM) of the window, with the minimum
-   plant height, the transparency and a histogram of the heights (2.4.0).
+   plant height and the transparency.
 4. Outputs: output folder and file prefix (2.4.0); each layer can be turned off, with its
    own path and file name.
 
@@ -67,7 +67,6 @@ FIELDS = {
     "height": (PLANT_RANGE[0], PLANT_RANGE[1], 2, 0.01, 0.10, mm.DEFAULT_PLANT_HEIGHT, " m"),
     "alpha": (0, 90, 0, 1, 10, DEFAULT_ALPHA, " %"),
 }
-HIST_BINS = 60
 PLANT_RGBA = (30, 200, 60)
 NODATA_RGB = (225, 225, 225)
 OUTPUTS = [  # key, label key, file suffix, file filter
@@ -603,80 +602,6 @@ class ProfileView(QWidget):
         p.end()
 
 
-class HeightHistogram(QWidget):
-    """
-    Histogram of the plant heights in the window (2.4.0). Bars below the minimum height are
-    grey (soil in the mask), the others green (plant); the red line is the minimum height.
-    A click on the chart sets the minimum height there.
-    """
-
-    clicked = pyqtSignal(float)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.counts = self.edges = None
-        self.threshold = 0.0
-        self.setMinimumHeight(120)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(tr("mdt_w3_hist_tip"))
-
-    def set_data(self, heights, threshold):
-        self.threshold = threshold
-        heights = heights[np.isfinite(heights)]
-        if heights.size < 10:
-            self.counts = self.edges = None
-        else:
-            top = max(float(np.percentile(heights, 99.5)), threshold * 1.2, 0.2)
-            self.counts, self.edges = np.histogram(np.clip(heights, 0.0, top), HIST_BINS, (0.0, top))
-        self.update()
-
-    def _frame(self):
-        fm = self.fontMetrics()
-        return fm.height() + 4, 8, self.height() - fm.height() - 4, self.width() - 8
-
-    def _x(self, value):
-        top, left, bottom, right = self._frame()
-        e0, e1 = float(self.edges[0]), float(self.edges[-1])
-        return left + (value - e0) / (e1 - e0) * (right - left)
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        fm = self.fontMetrics()
-        p.drawText(0, fm.ascent(), tr("mdt_w3_hist_title"))
-        if self.counts is None:
-            p.end()
-            return
-        top, left, bottom, right = self._frame()
-        peak = max(int(self.counts.max()), 1)
-        for i, c in enumerate(self.counts):
-            x0, x1 = self._x(self.edges[i]), self._x(self.edges[i + 1])
-            h = (bottom - top) * c / peak
-            plant = self.edges[i] >= self.threshold - 1e-9
-            p.fillRect(QRectF(x0, bottom - h, max(x1 - x0 - 1, 1), h),
-                       QColor(*PLANT_RGBA) if plant else QColor(160, 140, 110))
-        p.setPen(QPen(QColor(150, 150, 150), 1))
-        p.drawLine(QPointF(left, bottom), QPointF(right, bottom))
-        p.drawText(int(left), int(self.height() - 2), "0 m")
-        end = f"{fmt(float(self.edges[-1]), 2)} m"
-        p.drawText(int(right - fm.horizontalAdvance(end)), int(self.height() - 2), end)
-        xt = self._x(self.threshold)
-        p.setPen(QPen(QColor(220, 30, 30), 2))
-        p.drawLine(QPointF(xt, top), QPointF(xt, bottom))
-        label = tr("mdt_w3_hist_line", h=fmt(self.threshold, 2))
-        tx = xt + 4 if xt + 4 + fm.horizontalAdvance(label) < right else xt - 4 - fm.horizontalAdvance(label)
-        p.drawText(int(tx), int(top + fm.ascent()), label)
-        p.end()
-
-    def mouseReleaseEvent(self, event):
-        if self.counts is None:
-            return
-        pos = MapView._pos(event)
-        top, left, bottom, right = self._frame()
-        e0, e1 = float(self.edges[0]), float(self.edges[-1])
-        self.clicked.emit(e0 + (min(max(pos.x(), left), right) - left) / (right - left) * (e1 - e0))
-
-
 def point_values(pv, extent, x, y):
     """DSM, DTM and plant height of the preview pixel under map point (x, y), or None (2.4.0)."""
     if pv is None or extent is None or getattr(pv, "c_dsm", None) is None:
@@ -868,7 +793,7 @@ def _scroll(layout):
 
 def split_visual(page, visual, panel):
     """
-    Steps 2 and 3 (2.4.0): the drawings (miniatures, window, profile, histogram) stay on the
+    Steps 2 and 3 (2.4.0): the drawings (miniatures, window, profile) stay on the
     left and the adjustment fields with their explanations go to a panel on the right, with
     its own scroll bar, so scrolling through the options never hides the images being
     adjusted. The sides are in a splitter and can be resized. The left side scrolls only
@@ -1408,7 +1333,6 @@ class MaskPage(ZoomMixin, QWizardPage):
         self.text_h = StableLabel(sample_texts("mdt_w3_height_low", "mdt_w3_height_mid", "mdt_w3_height_high"))
         self.label_numbers = StableLabel(sample_texts("mdt_w3_numbers"))
         self.label_cursor = StableLabel(cursor_samples(), tr("mdt_w_cursor_hint"))
-        self.histogram = HeightHistogram()
         self.debounce = Debounce(self.update_mask)
 
         images = QHBoxLayout()
@@ -1431,7 +1355,6 @@ class MaskPage(ZoomMixin, QWizardPage):
         visual = QVBoxLayout()
         visual.addLayout(images, 1)
         visual.addWidget(self.label_numbers)
-        visual.addWidget(self.histogram)
         panel = QVBoxLayout()
         panel.addWidget(click_hint())
         panel.addWidget(wrap_label(tr("mdt_w3_legend")))
@@ -1442,7 +1365,6 @@ class MaskPage(ZoomMixin, QWizardPage):
         self.overview.clicked.connect(self.move_window)
         self.field_h.valueChanged.connect(self.debounce.trigger)
         self.field_alpha.valueChanged.connect(self.debounce.trigger)
-        self.histogram.clicked.connect(self.field_h.setValue)
         self.view.hovered.connect(self.on_hover)
         self.view.left.connect(lambda: self.label_cursor.setText(tr("mdt_w_cursor_hint")))
         self._bg_key = None
@@ -1485,7 +1407,6 @@ class MaskPage(ZoomMixin, QWizardPage):
         plants = mm.plant_mask(pv.c_height, pv.c_valid, w.plant_height)
         self.view.set_image(self.background, rgba_image(mask_overlay(plants, pv.c_valid, w.alpha)))
         heights = pv.c_height[pv.c_valid & np.isfinite(pv.c_height)]
-        self.histogram.set_data(heights, w.plant_height)
         top = float(np.percentile(heights, 99)) if heights.size else 0.0
         self.text_h.setText(tr("mdt_w3_height_low" if w.plant_height < 0.15 else
                                "mdt_w3_height_high" if w.plant_height > 0.6 * max(top, 0.1) else
