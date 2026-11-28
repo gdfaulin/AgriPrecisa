@@ -880,6 +880,25 @@ def _check_buttons(step):
     app.processEvents()
 
 
+def _check_fixed_drawings(page, views, step):
+    """2.4.0: scrolling the options panel on the right must not move the drawings."""
+    if any(page.scroll_area.isAncestorOf(v) for v in views):
+        errors.append(f"wizard step {step}: drawings should not be inside the options panel")
+    _wz.resize(1140, 600)
+    app.processEvents()
+    _before = [v.mapTo(_wz, v.rect().topLeft()) for v in views]
+    _bar = page.scroll_area.verticalScrollBar()
+    _bar.setValue(_bar.maximum())
+    app.processEvents()
+    if [v.mapTo(_wz, v.rect().topLeft()) for v in views] != _before:
+        errors.append(f"wizard step {step}: drawings moved when the options panel scrolled")
+    if _bar.maximum() == 0:
+        print(f"step {step}: options panel fits without scrolling at 1140 x 600")
+    _bar.setValue(0)
+    _wz.resize(1140, 820)
+    app.processEvents()
+
+
 _p1 = _wz.currentPage()
 _p1.combo_dsm.setLayer(_dsm_layer)
 app.processEvents()
@@ -961,6 +980,7 @@ _wz.next()
 _p2 = _wz.currentPage()
 app.processEvents()
 _check_buttons(2)
+_check_fixed_drawings(_p2, [_p2.overview, _p2.overview_dtm, _p2.view_dsm, _p2.view_dtm, _p2.profile], 2)
 _pv = _wz.preview
 _err_dtm = float(_np.nanmedian(_np.abs(_pv.c_dtm - _np.nanmedian(_pv.c_dtm))))
 print(f"wizard step 2: soil {_pv.soil_pct:.1f}%, slope used {_pv.slope_used:.1f}%, profile points {len(_p2.profile.dsm)}")
@@ -1046,6 +1066,38 @@ if _wz.furrows != 0.5 or "recomendada" not in _p2.texts["furrows"].text():
     errors.append("wizard step 2: furrow field")
 if float(_np.nanmin(_wz.preview.c_height)) < 0:
     errors.append("wizard step 2: height below 0 with furrow removal")
+# 2.4.0: DTM of the whole field beside the whole DSM, grey or RdYlGn with one shared scale
+_fd = _wz.preview.field(_wz)
+_fl = _wz.source.field_low
+_rows_removed = float(_np.nanmean((_fl - _fd)[_np.isfinite(_fd)] > 1.0))
+print(f"field DTM: {_fd.shape}, plant pixels removed {_rows_removed:.2f}, scale: {_p2.label_scale.text()[:60]}")
+if _p2.overview_dtm.image is None or _fd.shape != _wz.source.field_mean.shape:
+    errors.append("wizard step 2: whole-field DTM miniature not shown")
+if not (0.25 < _rows_removed < 0.65):
+    errors.append(f"wizard step 2: whole-field DTM should pass under the rows ({_rows_removed:.2f})")
+if _p2.overview_dtm.window != _p2.overview.window:
+    errors.append("wizard step 2: red square should be on both miniatures")
+_img = _p2.overview_dtm.image
+_c = _img.pixelColor(_img.width() // 2, _img.height() // 2)
+if _c.red() != _c.green() or _c.green() != _c.blue():
+    errors.append("wizard step 2: miniatures should start in grey")
+_p2.combo_colors.setCurrentIndex(1)
+app.processEvents()
+_img = _p2.overview_dtm.image
+_cs = {(_img.pixelColor(_x, _y).red(), _img.pixelColor(_x, _y).green(), _img.pixelColor(_x, _y).blue())
+       for _x in range(0, _img.width(), 7) for _y in range(0, _img.height(), 7)}
+if _wz.field_colors != _mw.COLOR_RDYLGN or not any(r > g + 20 for r, g, b in _cs) or not any(g > r + 20 for r, g, b in _cs):
+    errors.append("wizard step 2: RdYlGn colours (red and green expected on a sloping field)")
+if "vermelho" not in _p2.label_scale.text():
+    errors.append("wizard step 2: colour scale legend")
+_key_f = _wz.preview.field_key
+_setf(_p2, "tol", 0.30)
+if _wz.preview.field_key == _key_f:
+    errors.append("wizard step 2: whole-field DTM should follow the settings")
+_setf(_p2, "tol", 0.25)
+if _shot_dir:
+    _wz.grab().save(os.path.join(_shot_dir, "mdt_etapa2_rdylgn.png"))
+_p2.combo_colors.setCurrentIndex(0)
 _p2.combo_method.setCurrentIndex(1)
 app.processEvents()
 print("step 2 slope-based:", round(_wz.preview.soil_pct, 1), "% soil,", _p2.fields["slope"].spin.text(), "|", _p2.text_method.text()[:40])
@@ -1072,6 +1124,7 @@ _wz.next()
 _p3 = _wz.currentPage()
 app.processEvents()
 _check_buttons(3)
+_check_fixed_drawings(_p3, [_p3.overview, _p3.view, _p3.histogram], 3)
 _ov = _p3.view.overlay
 if _p3.view.image is None or _ov is None:
     errors.append("wizard step 3: mask preview not shown")

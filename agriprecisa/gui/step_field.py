@@ -36,7 +36,7 @@ class StepField(QWidget):
         self.spin.setKeyboardTracking(False)          # typed text applies on Enter or focus out
         self.spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.spin.setSuffix(suffix)
-        self.spin.setMinimumWidth(110)
+        self.spin.setMinimumWidth(90)
         self.spin.installEventFilter(self)
         self.buttons = {}
         lay = QHBoxLayout(self)
@@ -96,6 +96,7 @@ class StepField(QWidget):
     def set_special_text(self, text):
         """Text shown instead of the minimum value (for example 'automatic' or 'off')."""
         self.spin.setSpecialValueText(text)
+        self.spin.setMinimumWidth(max(90, self.spin.fontMetrics().horizontalAdvance(text) + 24))
 
     def update_buttons(self):
         v = self.value()
