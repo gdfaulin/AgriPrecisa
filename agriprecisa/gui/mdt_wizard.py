@@ -5,10 +5,14 @@ AgriPrecisa: step-by-step wizard for "DTM and plant height in row crops".
 1. DSM, optional RGB image, working resolution and row spacing, measured on a 30 m window
    (clicks on several rows, or automatic detection drawn over the image).
 2. DTM adjustment: DSM of the window, DTM preview and a profile across the rows, with
-   sliders for the window factor, the soil tolerance and the slope (0 = automatic).
-3. Plant mask: translucent mask over the RGB (or the DSM) of the window, with sliders for
-   the minimum plant height and the transparency.
-4. Outputs: each layer can be turned off, with its own path and file name.
+   numeric fields and step buttons (2.4.0) for the window factor, the soil tolerance, the
+   slope (0 = automatic) and the furrow removal.
+3. Plant mask: translucent mask over the RGB (or the DSM) of the window, with the minimum
+   plant height and the transparency.
+4. Outputs: output folder and file prefix (2.4.0); each layer can be turned off, with its
+   own path and file name.
+
+Steps 2 and 3 show the DSM, DTM and plant height under the mouse cursor (2.4.0).
 
 Previews use only a window of the DSM, so they stay fast on large fields. The Processing
 algorithm agriprecisa:dtm_row_crops does the final work on the whole DSM.
@@ -24,8 +28,8 @@ from qgis.PyQt.QtGui import QColor, QImage, QPainter, QPen, QPainterPath
 from qgis.PyQt.QtWidgets import (
     QDialog, QWizard, QWizardPage, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QLabel,
     QPushButton, QDoubleSpinBox, QSpinBox, QCheckBox, QMessageBox, QProgressDialog,
-    QTextBrowser, QGroupBox, QSlider, QWidget, QSizePolicy, QScrollArea, QFrame, QToolButton,
-    QComboBox,
+    QTextBrowser, QGroupBox, QWidget, QSizePolicy, QScrollArea, QFrame, QToolButton,
+    QComboBox, QLineEdit, QDialogButtonBox, QSplitter,
 )
 from qgis.core import (
     QgsSettings, QgsProject, QgsRasterLayer, QgsVectorLayer, QgsProcessingContext,
@@ -35,7 +39,10 @@ from qgis.gui import QgsMapLayerComboBox, QgsFileWidget
 
 from ..core import mdt_math as mm
 from ..core.compat import LAYER_FILTER_RASTER
-from ..i18n import tr, fmt
+from ..i18n import tr, fmt, current_language
+from .step_field import StepField, Debounce
+from .existing_files import ask_existing, resolve_existing
+from ..core.paths import file_taken  # noqa: F401  (kept for the tests)
 from ..processing_provider.alg_dtm_rows import (
     style_pseudocolor, style_plant_mask, style_plant_polygons,
 )
@@ -44,7 +51,6 @@ LAST_FOLDER_KEY = "AgriPrecisa/mdt_last_output_folder"
 WINDOW_SIDE = 30.0            # metres, side of the preview window without zoom
 ZOOM_SIDES = (30.0, 15.0, 7.5, 3.75)   # sides of the window for each zoom level (2.2.1)
 DISPLAY_PIXELS = 700          # at most this many pixels across the shown window
-OUTLINE_RGB = (255, 220, 0)   # plant mask shown as outline (2.2.1)
 OVERVIEW_PIXELS = 320         # longest side of the field miniature
 FACTOR_RANGE = (1.0, 3.0)
 TOL_RANGE = (0.02, 1.00)
@@ -53,6 +59,16 @@ FURROW_RANGE = (0.0, 1.0)     # furrow removal: sigma as a fraction of the row s
 PLANT_RANGE = (0.05, 3.00)
 DEFAULT_TOLERANCE = 0.25
 DEFAULT_ALPHA = 50            # percent of transparency of the mask
+# numeric fields of steps 2 and 3 (2.4.0): minimum, maximum, decimals, fine step, coarse step,
+# recommended value (restore button), suffix
+FIELDS = {
+    "factor": (FACTOR_RANGE[0], FACTOR_RANGE[1], 1, 0.1, 0.5, mm.DEFAULT_FACTOR, " x"),
+    "tol": (TOL_RANGE[0], TOL_RANGE[1], 2, 0.01, 0.10, DEFAULT_TOLERANCE, " m"),
+    "slope": (SLOPE_RANGE[0], SLOPE_RANGE[1], 0, 1, 5, 0.0, " %"),
+    "furrows": (FURROW_RANGE[0], FURROW_RANGE[1], 2, 0.01, 0.10, 0.0, " x"),
+    "height": (PLANT_RANGE[0], PLANT_RANGE[1], 2, 0.01, 0.10, mm.DEFAULT_PLANT_HEIGHT, " m"),
+    "alpha": (0, 90, 0, 1, 10, DEFAULT_ALPHA, " %"),
+}
 PLANT_RGBA = (30, 200, 60)
 NODATA_RGB = (225, 225, 225)
 OUTPUTS = [  # key, label key, file suffix, file filter
@@ -63,15 +79,42 @@ OUTPUTS = [  # key, label key, file suffix, file filter
 ]
 
 
+def make_field(key):
+    return StepField(*FIELDS[key])
+
+
 def safe_name(name):
     """Layer name usable in a file name on any system."""
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in name).strip("_") or "MDS"
 
 
-def default_outputs(dsm_name, folder):
-    base = safe_name(dsm_name)
-    return {key: os.path.join(folder, base + suffix) if folder else ""
+def output_name(prefix, suffix):
+    """File name from the prefix and the suffix; without a prefix, only the suffix (MDT.tif)."""
+    base = safe_name(prefix) if prefix and prefix.strip() else ""
+    return base + suffix if base else suffix.lstrip("_")
+
+
+def default_outputs(prefix, folder):
+    """Output paths from the folder and the file prefix (empty by default: suffixes only)."""
+    return {key: os.path.join(folder, output_name(prefix, suffix)) if folder else ""
             for key, _label, suffix, _f in OUTPUTS}
+
+
+def layer_name(path):
+    """Name of a loaded layer: the file name chosen in step 4, without the extension (2.4.0)."""
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def default_folder(last, home):
+    """
+    Output folder suggested in step 4 (2.4.0): the last folder used; the first time, the
+    project folder. Returns (folder, text key of the hint).
+    """
+    if last and os.path.isdir(last):
+        return last, "mdt_w4_from_last"
+    if home and os.path.isdir(home):
+        return home, "mdt_w4_from_project"
+    return "", "mdt_w4_no_folder"
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +144,29 @@ def gray_relief(values, valid, lohi=None):
     return out
 
 
+# ColorBrewer RdYlGn, 11 classes: red = low, yellow = middle, green = high (2.4.0)
+RDYLGN = np.array([(165, 0, 38), (215, 48, 39), (244, 109, 67), (253, 174, 97), (254, 224, 139),
+                   (255, 255, 191), (217, 239, 139), (166, 217, 106), (102, 189, 99), (26, 152, 80),
+                   (0, 104, 55)], dtype=np.float64)
+COLOR_GRAY, COLOR_RDYLGN = 0, 1
+
+
+def color_relief(values, valid, lohi, mode=COLOR_GRAY):
+    """Grey relief, or the RdYlGn ramp (red = low, green = high) with the same stretch."""
+    if mode != COLOR_RDYLGN:
+        return gray_relief(values, valid, lohi)
+    out = np.empty(values.shape + (3,), np.uint8)
+    out[:] = NODATA_RGB
+    if valid.any():
+        lo, hi = lohi if lohi is not None else np.percentile(values[valid], (2, 98))
+        t = np.clip((np.nan_to_num(values[valid]) - lo) / (hi - lo if hi > lo else 1.0), 0, 1)
+        pos = t * (len(RDYLGN) - 1)
+        i = np.minimum(pos.astype(int), len(RDYLGN) - 2)
+        f = (pos - i)[:, None]
+        out[valid] = (RDYLGN[i] * (1 - f) + RDYLGN[i + 1] * f).round().astype(np.uint8)
+    return out
+
+
 def stretch_rgb(bands, valid):
     """
     uint8 RGB from 3 bands. 8-bit images keep their colours; other data types get one common
@@ -125,20 +191,14 @@ def display_res(native, side):
     return max(native, side / DISPLAY_PIXELS)
 
 
-def mask_overlay(plants, valid, alpha_percent, outline=False):
+def mask_overlay(plants, valid, alpha_percent):
     """
-    Plant mask over the image: translucent fill, or only the outline of the plant patches
-    (keeps the image visible and shows the edges). Soil and no data are fully transparent.
+    Plant mask over the image as a translucent fill (the outline option of 2.2.1 was removed
+    in 2.4.0). Soil and no data are fully transparent.
     """
     rgba = np.zeros(plants.shape + (4,), np.uint8)
     shown = plants & valid
-    if outline:
-        from scipy import ndimage
-        # border_value=1: patches cut by the edge of the window are not outlined along it
-        shown = shown & ~ndimage.binary_erosion(shown, border_value=1)
-        rgba[..., 0], rgba[..., 1], rgba[..., 2] = OUTLINE_RGB
-    else:
-        rgba[..., 0], rgba[..., 1], rgba[..., 2] = PLANT_RGBA
+    rgba[..., 0], rgba[..., 1], rgba[..., 2] = PLANT_RGBA
     rgba[..., 3] = np.where(shown, int(round(255 * (100 - alpha_percent) / 100.0)), 0)
     return rgba
 
@@ -183,6 +243,15 @@ class WindowSource:
                        srcNodata=self.nd, dstNodata=-9999)
         arr = self._clean(ds.GetRasterBand(1).ReadAsArray())
         valid = np.isfinite(arr)
+        # 2.4.0: values kept for the whole-field DTM of step 2; the lowest value of each
+        # miniature pixel keeps the soil seen between the plants
+        g0 = ds.GetGeoTransform()
+        bounds = (g0[0], g0[3] + arr.shape[0] * g0[5], g0[0] + arr.shape[1] * g0[1], g0[3])
+        low = gdal.Warp("", self.dsm, format="MEM", width=arr.shape[1], height=arr.shape[0],
+                        outputBounds=bounds, resampleAlg="min", srcNodata=self.nd, dstNodata=-9999)
+        self.field_mean = arr
+        self.field_low = self._clean(low.GetRasterBand(1).ReadAsArray())
+        self.field_pixel = step
         gt = ds.GetGeoTransform()
         ext = (gt[0], gt[3] + arr.shape[0] * gt[5], gt[0] + arr.shape[1] * gt[1], gt[3])
         if valid.any():
@@ -275,6 +344,33 @@ class Preview:
         self.soil_pct = mm.soil_percent(self.c_soil, self.c_valid)
         return self
 
+    def field(self, wizard):
+        """
+        Approximate DTM of the whole field with the current settings (2.4.0), computed on the
+        miniature pixels (about 320 across), so it follows each change in well under a second.
+        The window keeps at least 3 pixels; at this coarse pixel it is only a preview.
+        """
+        w = wizard
+        src = w.source
+        if src is None or getattr(src, "field_low", None) is None:
+            return None
+        key = (id(src), w.spacing, w.method, w.factor, w.tolerance, w.slope, w.furrows)
+        if key == getattr(self, "field_key", None):
+            return self.field_dtm
+        self.field_key = key
+        dsm, pixel = src.field_low, src.field_pixel
+        valid = np.isfinite(dsm)
+        if valid.sum() < 9:
+            self.field_dtm = np.full(dsm.shape, np.nan)
+            return self.field_dtm
+        window = max(mm.window_pixels(w.spacing, w.factor, pixel), 3)
+        soil, _s, _o = mm.classify_ground(dsm, valid, pixel, window, w.tolerance, w.slope, w.method)
+        filled = mm.fill_nearest(np.where(soil, dsm, np.nan))
+        dtm = mm.smooth_dtm(filled, dsm, valid, window)
+        dtm, _h = mm.apply_furrows(dtm, dsm, valid, pixel, w.spacing, w.furrows)
+        self.field_dtm = np.where(valid, dtm, np.nan)
+        return self.field_dtm
+
 
 # ---------------------------------------------------------------------------
 # Widgets
@@ -305,7 +401,8 @@ class ImageView(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.drawText(0, self.fontMetrics().ascent(), self.title)
+        fm = self.fontMetrics()                 # long titles end in "..." instead of being cut
+        p.drawText(0, fm.ascent(), fm.elidedText(self.title, Qt.TextElideMode.ElideRight, self.width()))
         if self.image is not None:
             r = self.image_rect()
             p.drawImage(r, self.image)
@@ -327,6 +424,8 @@ class MapView(ImageView):
     clicked = pyqtSignal(float, float)
     panned = pyqtSignal(float, float)
     wheeled = pyqtSignal(int)
+    hovered = pyqtSignal(float, float)      # map coordinates under the cursor (2.4.0)
+    left = pyqtSignal()
     DRAG_PIXELS = 5
 
     def __init__(self, title, parent=None):
@@ -334,6 +433,7 @@ class MapView(ImageView):
         self.extent = None
         self._press = None
         self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setMouseTracking(True)
 
     def to_widget(self, x, y):
         r = self.image_rect()
@@ -360,6 +460,18 @@ class MapView(ImageView):
     def mouseMoveEvent(self, event):
         if self._press is not None:
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if self.image is None or self.extent is None:
+            return
+        pos = self._pos(event)
+        if self.image_rect().contains(pos):
+            self.hovered.emit(*self.to_map(pos))
+        else:
+            self.left.emit()
+
+    def leaveEvent(self, event):
+        self.left.emit()
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event):
         start, self._press = self._press, None
@@ -497,6 +609,34 @@ class ProfileView(QWidget):
         p.end()
 
 
+def point_values(pv, extent, x, y):
+    """DSM, DTM and plant height of the preview pixel under map point (x, y), or None (2.4.0)."""
+    if pv is None or extent is None or getattr(pv, "c_dsm", None) is None:
+        return None
+    xmin, ymin, xmax, ymax = extent
+    n_r, n_c = pv.c_dsm.shape
+    col = int((x - xmin) / (xmax - xmin) * n_c)
+    row = int((ymax - y) / (ymax - ymin) * n_r)
+    if not (0 <= row < n_r and 0 <= col < n_c) or not pv.c_valid[row, col]:
+        return None
+    return float(pv.c_dsm[row, col]), float(pv.c_dtm[row, col]), float(pv.c_height[row, col])
+
+
+def cursor_samples():
+    return [tr("mdt_w_cursor_hint")] + sample_texts(
+        "mdt_w_cursor", extra=("", " " + tr("mdt_w_cursor_plant"), " " + tr("mdt_w_cursor_soil")))
+
+
+def cursor_text(values, plant_height=None):
+    if values is None:
+        return tr("mdt_w_cursor_hint")
+    dsm, dtm, h = values
+    text = tr("mdt_w_cursor", dsm=fmt(dsm, 2), dtm=fmt(dtm, 2), h=fmt(h, 2))
+    if plant_height is not None:
+        text += " " + tr("mdt_w_cursor_plant" if h >= plant_height else "mdt_w_cursor_soil")
+    return text
+
+
 class ZoomBar(QWidget):
     """Zoom buttons (+ and -) with the current window side (2.2.1)."""
 
@@ -550,15 +690,6 @@ class ZoomMixin:
             self.move_window(w.centre[0] - dx, w.centre[1] - dy)
 
 
-def make_slider(lo, hi, step):
-    s = QSlider(Qt.Orientation.Horizontal)
-    s.setRange(int(round(lo / step)), int(round(hi / step)))
-    s.setTickPosition(QSlider.TickPosition.TicksBelow)
-    s.setPageStep(5)
-    s.setMinimumWidth(120)
-    return s
-
-
 def wrap_label(text=""):
     lab = QLabel(text)
     lab.setWordWrap(True)
@@ -584,6 +715,123 @@ def scrollable(page, layout):
     page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
     page.scroll_area = area
     return area
+
+
+def sample_texts(*keys, extra=("",)):
+    """
+    Every text a label can show, with long sample numbers in the placeholders, so the label
+    can reserve the height of the longest one (2.4.0).
+    """
+    import string
+    out = []
+    for key in keys:
+        names = {f for _, f, _, _ in string.Formatter().parse(tr(key)) if f}
+        base = tr(key, **{n: "8.888,88" for n in names})
+        out += [base + e for e in extra]
+    return out
+
+
+class StableLabel(QLabel):
+    """
+    Explanation that changes with the values (2.4.0). Its height is the height of the
+    longest text it can show, at the current width, so the options below it never move up
+    or down when a three-line text becomes a two-line one.
+    """
+
+    def __init__(self, candidates=(), text=""):
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.candidates = list(candidates)
+        self._cache = {}
+        self._probe = QLabel()
+        self._probe.setWordWrap(True)
+        self._probe.setTextFormat(Qt.TextFormat.RichText)
+        self._width = None
+
+    def heightForWidth(self, width):
+        return max(super().heightForWidth(width), self.reserved_height(width))
+
+    def reserved_height(self, width):
+        key = (width, self.text())
+        if key in self._cache:
+            return self._cache[key]
+        self._probe.setFont(self.font())
+        heights = [0]
+        for text in self.candidates + [self.text()]:
+            self._probe.setText(text)
+            heights.append(self._probe.heightForWidth(width))
+        self._cache[key] = max(heights)
+        return self._cache[key]
+
+    def fit(self):
+        width = self.contentsRect().width()
+        if width < 40:
+            return
+        self._width = width
+        h = self.reserved_height(width)
+        if h > 0 and h != self.minimumHeight():
+            self.setMinimumHeight(h)
+
+    def setText(self, text):
+        super().setText(text)
+        if text not in self.candidates:          # unexpected longer text: grow, never shrink
+            h = self.reserved_height(self._width) if self._width else 0
+            if h > self.minimumHeight():
+                self.setMinimumHeight(h)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.contentsRect().width() != self._width:
+            self.fit()
+
+
+def _scroll(layout):
+    inner = QWidget()
+    inner.setLayout(layout)
+    area = QScrollArea()
+    area.setWidget(inner)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    return area
+
+
+def split_visual(page, visual, panel):
+    """
+    Steps 2 and 3 (2.4.0): the drawings (miniatures, window, profile) stay on the
+    left and the adjustment fields with their explanations go to a panel on the right, with
+    its own scroll bar, so scrolling through the options never hides the images being
+    adjusted. The sides are in a splitter and can be resized. The left side scrolls only
+    when the window is very small (keeps regression 2.2.0 of ``scrollable`` fixed).
+    """
+    left, right = _scroll(visual), _scroll(panel)
+    # every widget of the panel keeps its own height: free space goes to the stretch at the
+    # end, never into the rows, so nothing moves when a text above changes
+    for child in right.widget().findChildren(QWidget):
+        if isinstance(child, (QLabel, StepField, QGroupBox, QPushButton, QComboBox)):
+            sp = child.sizePolicy()
+            sp.setVerticalPolicy(QSizePolicy.Policy.Fixed)
+            child.setSizePolicy(sp)
+    right.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    # the scroll bar is always there: if it came and went, the panel would change width, the
+    # texts would wrap again and the options would move
+    right.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    right.setMinimumWidth(right.widget().minimumSizeHint().width() + 24)
+    splitter = QSplitter(Qt.Orientation.Horizontal)
+    splitter.addWidget(left)
+    splitter.addWidget(right)
+    splitter.setChildrenCollapsible(False)
+    splitter.setStretchFactor(0, 3)
+    splitter.setStretchFactor(1, 2)
+    splitter.setSizes([700, 420])
+    outer = QVBoxLayout(page)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.addWidget(splitter)
+    page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+    page.scroll_area, page.visual_area, page.splitter = right, left, splitter
+    return splitter
 
 
 def click_hint():
@@ -851,102 +1099,135 @@ class DtmPage(ZoomMixin, QWizardPage):
         self.setTitle(tr("mdt_w2_title"))
         self.setSubTitle(tr("mdt_w2_subtitle"))
         self.overview = OverviewMap(tr("mdt_w_overview"))
+        self.overview_dtm = OverviewMap(tr("mdt_w2_overview_dtm"))       # 2.4.0
+        self.combo_colors = QComboBox()
+        self.combo_colors.addItem(tr("mdt_w2_colors_gray"), COLOR_GRAY)
+        self.combo_colors.addItem(tr("mdt_w2_colors_rdylgn"), COLOR_RDYLGN)
+        self.label_scale = StableLabel(sample_texts("mdt_w2_scale_gray", "mdt_w2_scale_rdylgn"))
         self.view_dsm = MapView(tr("mdt_w2_view_dsm"))
         self.view_dtm = MapView(tr("mdt_w2_view_dtm"))
         self.zoom_bar = ZoomBar()
         self.profile = ProfileView()
-        self.slider_factor = make_slider(*FACTOR_RANGE, 0.1)
-        self.slider_factor.setTickInterval(5)
-        self.slider_tol = make_slider(*TOL_RANGE, 0.01)
-        self.slider_tol.setTickInterval(10)
-        self.slider_slope = make_slider(*SLOPE_RANGE, 1)
-        self.slider_slope.setTickInterval(10)
-        self.slider_furrows = make_slider(*FURROW_RANGE, 0.05)
-        self.slider_furrows.setTickInterval(2)
+        self.fields = {k: make_field(k) for k in ("factor", "tol", "slope", "furrows")}
+        self.fields["furrows"].set_special_text(tr("mdt_w2_furrows_off"))
+        self.label_cursor = StableLabel(cursor_samples(), tr("mdt_w_cursor_hint"))
+        self.debounce = Debounce(self.compute)
         self.combo_method = QComboBox()
         self.combo_method.addItem(tr("mdt_method_opening"), mm.METHOD_OPENING)
         self.combo_method.addItem(tr("mdt_method_slope"), mm.METHOD_SLOPE)
-        self.text_method = wrap_label()
-        self.labels = {k: QLabel() for k in ("factor", "tol", "slope", "furrows")}
-        for lab in self.labels.values():
-            lab.setMinimumWidth(80)
-        self.texts = {k: wrap_label() for k in ("factor", "tol", "slope", "furrows")}
-        self.label_numbers = wrap_label()
+        self.text_method = StableLabel(sample_texts("mdt_w2_method_slope_text", "mdt_w2_method_opening_text"))
+        self.texts = {
+            "factor": StableLabel(sample_texts("mdt_w2_factor_low", "mdt_w2_factor_mid", "mdt_w2_factor_high")),
+            "tol": StableLabel(sample_texts("mdt_w2_tol_low", "mdt_w2_tol_mid", "mdt_w2_tol_high")),
+            "slope": StableLabel(sample_texts("mdt_w2_slope_filter", "mdt_w2_slope_auto", "mdt_w2_slope_manual")),
+            "furrows": StableLabel(sample_texts("mdt_w2_furrows_text_off", "mdt_w2_furrows_text_low",
+                                                "mdt_w2_furrows_text_mid", "mdt_w2_furrows_text_high")),
+        }
+        self.label_numbers = StableLabel(sample_texts(
+            "mdt_w2_numbers", extra=("", "<br>" + tr("mdt_w2_warn_low"), "<br>" + tr("mdt_w2_warn_high"))))
 
-        images = QHBoxLayout()
-        left = QVBoxLayout()
-        left.addWidget(self.overview, 1)
-        left.addWidget(click_hint())
-        images.addLayout(left, 2)
+        # whole field (top) and the window being adjusted (below), all on the left (2.4.0)
+        field = QHBoxLayout()
+        field.addWidget(self.overview, 2)
+        field.addWidget(self.overview_dtm, 2)
+        legend = QVBoxLayout()
+        legend.addWidget(QLabel(tr("mdt_w2_colors")))
+        legend.addWidget(self.combo_colors)
+        legend.addWidget(self.label_scale)
+        legend.addStretch()
+        field.addLayout(legend, 1)
         pair = QHBoxLayout()
         pair.addWidget(self.view_dsm)
         pair.addWidget(self.view_dtm)
-        right = QVBoxLayout()
-        right.addWidget(self.zoom_bar)
-        right.addLayout(pair, 1)
-        images.addLayout(right, 6)
+        images = QVBoxLayout()
+        images.addLayout(field, 2)
+        images.addWidget(self.zoom_bar)
+        images.addLayout(pair, 3)
+        images.addWidget(self.label_cursor)
         box = QGroupBox(tr("mdt_w2_controls"))
-        g = QGridLayout(box)
-        g.addWidget(QLabel(tr("mdt_w2_method")), 0, 0)
-        g.addWidget(self.combo_method, 0, 1, 1, 2)
-        g.addWidget(self.text_method, 1, 0, 1, 3)
-        for i, (key, slider) in enumerate((("factor", self.slider_factor), ("tol", self.slider_tol),
-                                           ("slope", self.slider_slope),
-                                           ("furrows", self.slider_furrows)), start=1):
-            g.addWidget(QLabel(tr(f"mdt_w2_{key}")), 2 * i, 0)
-            g.addWidget(slider, 2 * i, 1)
-            g.addWidget(self.labels[key], 2 * i, 2)
-            g.addWidget(self.texts[key], 2 * i + 1, 0, 1, 3)
-        g.setColumnStretch(1, 1)
-        layout = QVBoxLayout()
-        layout.addLayout(images, 3)
-        layout.addWidget(self.profile, 1)
-        layout.addWidget(self.label_numbers)
-        layout.addWidget(box)
-        scrollable(self, layout)
+        g = QVBoxLayout(box)                       # name, field and explanation stacked (2.4.0)
+        g.addWidget(QLabel(tr("mdt_w2_method")))
+        g.addWidget(self.combo_method)
+        g.addWidget(self.text_method)
+        for key in ("factor", "tol", "slope", "furrows"):
+            g.addSpacing(6)
+            g.addWidget(QLabel("<b>" + tr(f"mdt_w2_{key}") + "</b>"))
+            g.addWidget(self.fields[key])
+            g.addWidget(self.texts[key])
+        visual = QVBoxLayout()
+        visual.addLayout(images, 3)
+        visual.addWidget(self.profile, 1)
+        visual.addWidget(self.label_numbers)
+        panel = QVBoxLayout()
+        panel.addWidget(click_hint())
+        panel.addWidget(box)
+        panel.addStretch()
+        split_visual(self, visual, panel)
         self.connect_zoom([self.view_dsm, self.view_dtm])
         self.overview.clicked.connect(self.move_window)
-        self.slider_factor.valueChanged.connect(self.compute)
-        self.slider_tol.valueChanged.connect(self.compute)
-        self.slider_slope.valueChanged.connect(self.compute)
-        self.slider_furrows.valueChanged.connect(self.compute)
-        self.combo_method.currentIndexChanged.connect(self.compute)
+        self.overview_dtm.clicked.connect(self.move_window)
+        self.overview_dtm.wheeled.connect(self.on_zoom)
+        self.combo_colors.currentIndexChanged.connect(self.update_field)
+        for field in self.fields.values():
+            field.valueChanged.connect(self.debounce.trigger)
+        self.combo_method.currentIndexChanged.connect(self.on_method)
+        for view in (self.view_dsm, self.view_dtm):
+            view.hovered.connect(self.on_hover)
+            view.left.connect(lambda: self.label_cursor.setText(tr("mdt_w_cursor_hint")))
+
+    def on_method(self, *_args):
+        self.update_slope_special()
+        self.compute()
+
+    def update_slope_special(self):
+        slope_method = self.combo_method.currentData() == mm.METHOD_SLOPE
+        self.fields["slope"].set_special_text(tr("mdt_w2_slope_default_short") if slope_method
+                                              else tr("mdt_w2_slope_auto_short"))
+
+    def on_hover(self, x, y):
+        w = self.wizard()
+        self.label_cursor.setText(cursor_text(point_values(w.preview, self.view_dsm.extent, x, y)))
 
     def initializePage(self):
         w = self.wizard()
-        for slider, value in ((self.slider_factor, round(w.factor / 0.1)),
-                              (self.slider_tol, round(w.tolerance / 0.01)),
-                              (self.slider_slope, round(w.slope)),
-                              (self.slider_furrows, round(w.furrows / 0.05))):
-            slider.blockSignals(True)
-            slider.setValue(int(value))
-            slider.blockSignals(False)
+        for key, value in (("factor", w.factor), ("tol", w.tolerance), ("slope", w.slope),
+                           ("furrows", w.furrows)):
+            self.fields[key].setValueSilently(value)
         self.combo_method.blockSignals(True)
         self.combo_method.setCurrentIndex(self.combo_method.findData(w.method))
         self.combo_method.blockSignals(False)
+        self.update_slope_special()
+        self.combo_colors.blockSignals(True)
+        self.combo_colors.setCurrentIndex(self.combo_colors.findData(w.field_colors))
+        self.combo_colors.blockSignals(False)
         self.zoom_bar.set_level(w.zoom)
         show_overview(self.overview, w)
+        _img, ext, _c = w.source.overview()
+        self.overview_dtm.extent = ext
         self.move_window(*w.centre)
 
-    def read_sliders(self):
+    def read_fields(self):
         w = self.wizard()
-        w.factor = round(self.slider_factor.value() * 0.1, 2)
-        w.tolerance = round(self.slider_tol.value() * 0.01, 2)
-        w.slope = float(self.slider_slope.value())
-        w.furrows = round(self.slider_furrows.value() * 0.05, 2)
+        w.factor = self.fields["factor"].value()
+        w.tolerance = self.fields["tol"].value()
+        w.slope = float(self.fields["slope"].value())
+        w.furrows = self.fields["furrows"].value()
         w.method = self.combo_method.currentData()
 
     def move_window(self, x, y):
         w = self.wizard()
         w.centre = (x, y)
         bounds = window_bounds(w.centre, w.window_side)
-        self.overview.window = self.view_dsm.extent = self.view_dtm.extent = bounds
+        self.overview.window = self.overview_dtm.window = bounds
+        self.view_dsm.extent = self.view_dtm.extent = bounds
         self.overview.update()
+        self.overview_dtm.update()
         self.compute()
 
     def compute(self, *_args):
+        self.debounce.timer.stop()
         w = self.wizard()
-        self.read_sliders()
+        self.read_fields()
         pv = w.preview.compute(w)
         valid = pv.c_valid
         lohi = None
@@ -958,6 +1239,32 @@ class DtmPage(ZoomMixin, QWizardPage):
         self.view_dtm.set_image(rgb_image(gray_relief(pv.c_dtm, np.isfinite(pv.c_dtm), lohi)))
         self.update_profile(pv)
         self.update_texts(pv)
+        self.update_field()
+
+    def update_field(self, *_args):
+        """
+        Whole field (2.4.0): DSM and approximate DTM side by side, in grey or RdYlGn, with
+        one stretch for both (from the low end of the DTM to the high end of the DSM), so the
+        same colour means the same elevation in the two miniatures.
+        """
+        w = self.wizard()
+        w.field_colors = self.combo_colors.currentData()
+        src = w.source
+        dtm = w.preview.field(w)
+        if dtm is None:
+            return
+        dsm = src.field_mean
+        ok_s, ok_t = np.isfinite(dsm), np.isfinite(dtm)
+        if not ok_s.any():
+            return
+        hi = float(np.percentile(dsm[ok_s], 98))
+        lo = float(np.percentile(dtm[ok_t], 2)) if ok_t.any() else float(np.percentile(dsm[ok_s], 2))
+        lohi = (lo, hi if hi > lo else lo + 1.0)
+        self.overview.set_image(rgb_image(color_relief(dsm, ok_s, lohi, w.field_colors)))
+        self.overview_dtm.set_image(rgb_image(color_relief(dtm, ok_t, lohi, w.field_colors)))
+        self.label_scale.setText(tr("mdt_w2_scale_rdylgn" if w.field_colors == COLOR_RDYLGN
+                                    else "mdt_w2_scale_gray", lo=fmt(lohi[0], 1), hi=fmt(lohi[1], 1),
+                                    px=fmt(src.field_pixel, 2)))
 
     def update_profile(self, pv):
         """Profile through the window centre, across the rows (or west to east if unknown)."""
@@ -973,16 +1280,7 @@ class DtmPage(ZoomMixin, QWizardPage):
 
     def update_texts(self, pv):
         w = self.wizard()
-        self.labels["factor"].setText(f"{fmt(w.factor, 1)} x")
-        self.labels["tol"].setText(f"{fmt(w.tolerance, 2)} m")
         slope_method = w.method == mm.METHOD_SLOPE
-        if w.slope > 0:
-            self.labels["slope"].setText(f"{fmt(w.slope, 0)}%")
-        else:
-            self.labels["slope"].setText(tr("mdt_w2_slope_default_short") if slope_method
-                                         else tr("mdt_w2_slope_auto_short"))
-        self.labels["furrows"].setText(tr("mdt_w2_furrows_off") if w.furrows <= 0
-                                       else f"{fmt(w.furrows, 2)} x")
         self.text_method.setText(tr("mdt_w2_method_slope_text" if slope_method else "mdt_w2_method_opening_text"))
         if w.furrows <= 0:
             self.texts["furrows"].setText(tr("mdt_w2_furrows_text_off"))
@@ -1013,7 +1311,8 @@ class DtmPage(ZoomMixin, QWizardPage):
 
     def validatePage(self):
         w = self.wizard()
-        self.read_sliders()
+        self.debounce.flush()
+        self.read_fields()
         n = mm.window_pixels(w.spacing, w.factor, w.resolution)
         if n < mm.MIN_WINDOW:
             QMessageBox.warning(self, tr("mdt_wizard_title"), tr(
@@ -1036,68 +1335,59 @@ class MaskPage(ZoomMixin, QWizardPage):
         self.view = MapView(tr("mdt_w3_view"))
         self.view.setMinimumSize(240, 240)
         self.zoom_bar = ZoomBar()
-        self.combo_mode = QComboBox()
-        self.combo_mode.addItem(tr("mdt_w3_mode_fill"), False)
-        self.combo_mode.addItem(tr("mdt_w3_mode_outline"), True)
-        self.slider_h = make_slider(*PLANT_RANGE, 0.05)
-        self.slider_h.setTickInterval(10)
-        self.slider_alpha = make_slider(0, 90, 5)
-        self.slider_alpha.setTickInterval(2)
-        self.label_h, self.label_alpha = QLabel(), QLabel()
-        for lab in (self.label_h, self.label_alpha):
-            lab.setMinimumWidth(80)
-        self.text_h = wrap_label()
-        self.label_numbers = wrap_label()
+        self.field_h = make_field("height")
+        self.field_alpha = make_field("alpha")
+        self.text_h = StableLabel(sample_texts("mdt_w3_height_low", "mdt_w3_height_mid", "mdt_w3_height_high"))
+        self.label_numbers = StableLabel(sample_texts("mdt_w3_numbers"))
+        self.label_cursor = StableLabel(cursor_samples(), tr("mdt_w_cursor_hint"))
+        self.debounce = Debounce(self.update_mask)
 
         images = QHBoxLayout()
         left = QVBoxLayout()
         left.addWidget(self.overview, 1)
-        left.addWidget(click_hint())
-        left.addWidget(wrap_label(tr("mdt_w3_legend")))
         images.addLayout(left, 2)
-        top = QHBoxLayout()
-        top.addWidget(self.zoom_bar, 1)
-        top.addWidget(QLabel(tr("mdt_w3_mode")))
-        top.addWidget(self.combo_mode)
         right = QVBoxLayout()
-        right.addLayout(top)
+        right.addWidget(self.zoom_bar)
         right.addWidget(self.view, 1)
+        right.addWidget(self.label_cursor)
         images.addLayout(right, 5)
         box = QGroupBox(tr("mdt_w2_controls"))
-        g = QGridLayout(box)
-        g.addWidget(QLabel(tr("mdt_w3_height")), 0, 0)
-        g.addWidget(self.slider_h, 0, 1)
-        g.addWidget(self.label_h, 0, 2)
-        g.addWidget(self.text_h, 1, 0, 1, 3)
-        g.addWidget(QLabel(tr("mdt_w3_alpha")), 2, 0)
-        g.addWidget(self.slider_alpha, 2, 1)
-        g.addWidget(self.label_alpha, 2, 2)
-        g.setColumnStretch(1, 1)
-        layout = QVBoxLayout()
-        layout.addLayout(images, 1)
-        layout.addWidget(self.label_numbers)
-        layout.addWidget(box)
-        scrollable(self, layout)
+        g = QVBoxLayout(box)
+        g.addWidget(QLabel("<b>" + tr("mdt_w3_height") + "</b>"))
+        g.addWidget(self.field_h)
+        g.addWidget(self.text_h)
+        g.addSpacing(6)
+        g.addWidget(QLabel("<b>" + tr("mdt_w3_alpha") + "</b>"))
+        g.addWidget(self.field_alpha)
+        visual = QVBoxLayout()
+        visual.addLayout(images, 1)
+        visual.addWidget(self.label_numbers)
+        panel = QVBoxLayout()
+        panel.addWidget(click_hint())
+        panel.addWidget(wrap_label(tr("mdt_w3_legend")))
+        panel.addWidget(box)
+        panel.addStretch()
+        split_visual(self, visual, panel)
         self.connect_zoom([self.view])
-        self.combo_mode.currentIndexChanged.connect(self.update_mask)
         self.overview.clicked.connect(self.move_window)
-        self.slider_h.valueChanged.connect(self.update_mask)
-        self.slider_alpha.valueChanged.connect(self.update_mask)
+        self.field_h.valueChanged.connect(self.debounce.trigger)
+        self.field_alpha.valueChanged.connect(self.debounce.trigger)
+        self.view.hovered.connect(self.on_hover)
+        self.view.left.connect(lambda: self.label_cursor.setText(tr("mdt_w_cursor_hint")))
         self._bg_key = None
 
     def initializePage(self):
         w = self.wizard()
-        for slider, value in ((self.slider_h, round(w.plant_height / 0.05)),
-                              (self.slider_alpha, round(w.alpha / 5))):
-            slider.blockSignals(True)
-            slider.setValue(int(value))
-            slider.blockSignals(False)
-        self.combo_mode.blockSignals(True)
-        self.combo_mode.setCurrentIndex(1 if w.mask_outline else 0)
-        self.combo_mode.blockSignals(False)
+        self.field_h.setValueSilently(w.plant_height)
+        self.field_alpha.setValueSilently(w.alpha)
         self.zoom_bar.set_level(w.zoom)
         show_overview(self.overview, w)
         self.move_window(*w.centre)
+
+    def on_hover(self, x, y):
+        w = self.wizard()
+        self.label_cursor.setText(cursor_text(point_values(w.preview, self.view.extent, x, y),
+                                              self.field_h.value()))
 
     def move_window(self, x, y):
         w = self.wizard()
@@ -1106,22 +1396,23 @@ class MaskPage(ZoomMixin, QWizardPage):
         self.overview.update()
         self.update_mask()
 
+    def validatePage(self):
+        self.debounce.flush()
+        return True
+
     def update_mask(self, *_args):
+        self.debounce.timer.stop()
         w = self.wizard()
-        w.plant_height = round(self.slider_h.value() * 0.05, 2)
-        w.alpha = self.slider_alpha.value() * 5
+        w.plant_height = self.field_h.value()
+        w.alpha = int(self.field_alpha.value())
         pv = w.preview.compute(w)
-        w.mask_outline = bool(self.combo_mode.currentData())
         key = (w.centre, id(w.source), w.window_side)
         if key != self._bg_key:
             self._bg_key = key
             n = int(round(w.window_side / display_res(w.source.native, w.window_side)))
             self.background = rgb_image(w.source.background(window_bounds(w.centre, w.window_side), n, n))
         plants = mm.plant_mask(pv.c_height, pv.c_valid, w.plant_height)
-        self.view.set_image(self.background, rgba_image(
-            mask_overlay(plants, pv.c_valid, w.alpha, outline=w.mask_outline)))
-        self.label_h.setText(f"{fmt(w.plant_height, 2)} m")
-        self.label_alpha.setText(f"{w.alpha}%")
+        self.view.set_image(self.background, rgba_image(mask_overlay(plants, pv.c_valid, w.alpha)))
         heights = pv.c_height[pv.c_valid & np.isfinite(pv.c_height)]
         top = float(np.percentile(heights, 99)) if heights.size else 0.0
         self.text_h.setText(tr("mdt_w3_height_low" if w.plant_height < 0.15 else
@@ -1146,6 +1437,18 @@ class OutputPage(QWizardPage):
         self.setTitle(tr("mdt_w4_title"))
         self.setSubTitle(tr("mdt_w4_subtitle"))
         self.checks, self.files = {}, {}
+        place = QGroupBox(tr("mdt_w4_place"))
+        f = QFormLayout(place)
+        self.folder = QgsFileWidget()
+        self.folder.setStorageMode(QgsFileWidget.StorageMode.GetDirectory)
+        self.folder.setDialogTitle(tr("mdt_w4_folder"))
+        self.prefix = QLineEdit()
+        self.prefix.setPlaceholderText(tr("mdt_w4_prefix_hint"))
+        self.label_example = wrap_label()
+        self.label_example.setEnabled(False)
+        f.addRow(tr("mdt_w4_folder"), self.folder)
+        f.addRow(tr("mdt_w4_prefix"), self.prefix)
+        f.addRow("", self.label_example)
         box = QGroupBox(tr("mdt_w4_outputs"))
         g = QGridLayout(box)
         for i, (key, label, _suffix, filt) in enumerate(OUTPUTS):
@@ -1165,29 +1468,37 @@ class OutputPage(QWizardPage):
         self.summary = QTextBrowser()
         self.summary.setMinimumHeight(120)
         layout = QVBoxLayout()
-        layout.addWidget(box)
+        layout.addWidget(place)
         layout.addWidget(self.label_folder)
+        layout.addWidget(box)
         layout.addWidget(QLabel(tr("mdt_w4_summary_title")))
         layout.addWidget(self.summary, 1)
         scrollable(self, layout)
         self.setFinalPage(True)
         self._dsm_id = None
+        self.folder.fileChanged.connect(self.update_paths)
+        self.prefix.textEdited.connect(self.update_paths)
+
+    def update_paths(self, *_args):
+        """Folder or prefix changed: rebuild every file name (each one can still be edited)."""
+        folder = self.folder.filePath().strip()
+        prefix = self.prefix.text().strip()           # empty: only the suffixes (2.4.0)
+        for key, path in default_outputs(prefix, folder).items():
+            self.files[key].setFilePath(path)
+        self.label_example.setText(tr("mdt_w4_prefix_example", name=output_name(prefix, OUTPUTS[0][2])))
 
     def initializePage(self):
         w = self.wizard()
         if w.dsm.id() != self._dsm_id:
             self._dsm_id = w.dsm.id()
-            home = QgsProject.instance().homePath()
-            last = QgsSettings().value(LAST_FOLDER_KEY, "")
-            if home and os.path.isdir(home):
-                folder, hint = home, "mdt_w4_from_project"
-            elif last and os.path.isdir(last):
-                folder, hint = last, "mdt_w4_from_last"
-            else:
-                folder, hint = "", "mdt_w4_no_folder"
+            folder, hint = default_folder(QgsSettings().value(LAST_FOLDER_KEY, ""),
+                                          QgsProject.instance().homePath())
             self.label_folder.setText(tr(hint))
-            for key, path in default_outputs(w.dsm.name(), folder).items():
-                self.files[key].setFilePath(path)
+            self.prefix.setText("")              # empty by default: suffixes only (2.4.0)
+            self.folder.blockSignals(True)
+            self.folder.setFilePath(folder)
+            self.folder.blockSignals(False)
+            self.update_paths()
         rgb = w.rgb.name() if w.rgb is not None else tr("mdt_w4_no_rgb")
         self.summary.setHtml(tr(
             "mdt_w4_summary", dsm=w.dsm.name(), crs=w.dsm.crs().authid(), rgb=rgb,
@@ -1200,6 +1511,10 @@ class OutputPage(QWizardPage):
             furrows=tr("mdt_w2_furrows_off") if w.furrows <= 0 else
             tr("mdt_w4_furrows_on", f=fmt(w.furrows, 2), sigma=fmt(w.furrows * w.spacing, 2)),
             h=fmt(w.plant_height, 2)))
+
+    def ask_existing(self, taken, n):
+        """Some output files already exist (2.4.0): replace, save with "_n" or go back."""
+        return ask_existing(self, tr("mdt_wizard_title"), taken, n)
 
     def chosen(self):
         return {key: self.files[key].filePath().strip() for key, *_ in OUTPUTS
@@ -1227,15 +1542,55 @@ class OutputPage(QWizardPage):
             if not folder or not os.access(folder, os.W_OK):
                 QMessageBox.warning(self, tr("mdt_wizard_title"), tr("mdt_w4_err_folder", path=path))
                 return False
+        resolved = resolve_existing(chosen, self.ask_existing)
+        if resolved is None:
+            return False
+        if resolved != chosen:
+            for key, path in resolved.items():
+                self.files[key].setFilePath(path)
+        chosen = resolved
         w = self.wizard()
         w.outputs = chosen
-        QgsSettings().setValue(LAST_FOLDER_KEY, os.path.dirname(next(iter(chosen.values()))))
+        folder = self.folder.filePath().strip()
+        if not folder or not os.path.isdir(folder):
+            folder = os.path.dirname(next(iter(chosen.values())))
+        QgsSettings().setValue(LAST_FOLDER_KEY, folder)
         return True
 
 
 # ---------------------------------------------------------------------------
 # Wizard and run
 # ---------------------------------------------------------------------------
+HELP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "help")
+
+
+def help_image_dir():
+    """Folder of the Help figures for the interface language (help/pt, help/en, help/es)."""
+    return os.path.join(HELP_DIR, current_language())
+
+
+class HelpDialog(QDialog):
+    """
+    Help of a step (2.4.0): explanation, tips, examples with numbers and figures. Replaces the
+    message box of earlier versions, which could not scroll nor show images. Not modal, so it
+    can stay open beside the wizard while the values are changed.
+    """
+
+    def __init__(self, html, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("help"))
+        self.browser = QTextBrowser()
+        self.browser.setOpenExternalLinks(True)
+        self.browser.setSearchPaths([help_image_dir()])
+        self.browser.setHtml(html)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.browser)
+        lay.addWidget(buttons)
+        self.resize(720, 640)
+
+
 class MdtWizard(QWizard):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1264,7 +1619,7 @@ class MdtWizard(QWizard):
         self.furrows = 0.0
         self.plant_height = mm.DEFAULT_PLANT_HEIGHT
         self.alpha = DEFAULT_ALPHA
-        self.mask_outline = False
+        self.field_colors = COLOR_GRAY          # step 2 miniatures: grey or RdYlGn (2.4.0)
         self.zoom = 0                   # index in ZOOM_SIDES (2.2.1)
         self.outputs = {}
         for page in (DsmPage(), DtmPage(), MaskPage(), OutputPage()):
@@ -1296,11 +1651,9 @@ class MdtWizard(QWizard):
             self.fit_to_screen()
 
     def show_help(self):
-        box = QMessageBox(self)
-        box.setWindowTitle(tr("help"))
-        box.setTextFormat(Qt.TextFormat.RichText)
-        box.setText(tr(getattr(self.currentPage(), "help_key", "mdt_help_page1")))
-        box.exec()
+        key = getattr(self.currentPage(), "help_key", "mdt_help_page1")
+        self.help_dialog = HelpDialog(tr(key), self)
+        self.help_dialog.show()
 
     def parameters(self):
         params = {
@@ -1358,13 +1711,12 @@ def load_mdt_results(result, wizard):
     root = project.layerTreeRoot()
     name = tr("mdt_group_name")
     group = root.findGroup(name) or root.insertGroup(0, name)
-    base = wizard.dsm.name()
     for key, label in (("OUT_POLYGONS", "mdt_p_out_polygons"), ("OUT_MASK", "mdt_p_out_mask"),
                        ("OUT_HEIGHT", "mdt_p_out_height"), ("OUT_DTM", "mdt_p_out_dtm")):
         path = result.get(key)
         if not path:
             continue
-        title = f"{base} | {tr(label)}"
+        title = layer_name(path)                 # the name chosen in step 4 (2.4.0)
         if key == "OUT_POLYGONS":
             layer = QgsVectorLayer(path, title, "ogr")
             style_plant_polygons(layer)

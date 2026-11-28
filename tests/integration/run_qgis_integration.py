@@ -62,16 +62,36 @@ grid = QgsVectorLayer(res["OUTPUT"], "g", "ogr")
 names = [fl.name() for fl in grid.fields()]
 print("Processing output:", os.path.basename(res["OUTPUT"]), names, "features:", grid.featureCount())
 print("raster folder:", sorted(os.listdir(os.path.join(tmp, "rasters"))))
-# 1.8.0: single output, the standard grid with ID 1..n and one column per attribute
+# 2.4.0: the means go to Interpolados.shp; the Grade Padrão holds only the grid with its ID
 std_grid = os.path.join(tmp, "rasters", "talhao_Grade Padrão_5x5.shp")
-if os.path.normcase(res["OUTPUT"]) != os.path.normcase(std_grid):
-    errors.append("Processing output should be '<boundary>_Grade Padrão_5x5.shp' in the output folder")
+if os.path.normcase(res["OUTPUT"]) != os.path.normcase(os.path.join(tmp, "rasters", "Interpolados.shp")):
+    errors.append(f"Processing output should be Interpolados.shp, got {os.path.basename(res['OUTPUT'])}")
+if os.path.normcase(res["OUTPUT_GRID"] or "") != os.path.normcase(std_grid):
+    errors.append("Processing should also save '<boundary>_Grade Padrão_5x5.shp'")
 if names != ["id", "argila", "pH"]:
-    errors.append(f"standard grid should hold only id, argila, pH (got {names})")
-_ids = sorted(ft["id"] for ft in grid.getFeatures())
-if _ids != list(range(1, len(_ids) + 1)):
-    errors.append("grid IDs should be numbered 1, 2, 3... without gaps")
-if any("_IDW_" in n for n in os.listdir(os.path.join(tmp, "rasters"))):
+    errors.append(f"Interpolados should hold only id, argila, pH (got {names})")
+_g_only = QgsVectorLayer(std_grid, "gp", "ogr")
+_ids = sorted(ft["id"] for ft in _g_only.getFeatures())
+print("Grade Padrão:", [f.name() for f in _g_only.fields()], len(_ids), "cells")
+if [f.name() for f in _g_only.fields()] != ["id"]:
+    errors.append("the Grade Padrão should hold only the id")
+if _ids != list(range(1, len(_ids) + 1)) or len(_ids) != grid.featureCount():
+    errors.append("grid IDs should be numbered 1, 2, 3... without gaps, one per cell")
+if abs(sum(ft.geometry().area() for ft in _g_only.getFeatures()) - 25000) > 1:
+    errors.append("the Grade Padrão should be clipped by the boundary")
+_g_only = None
+# 2.4.0: one file per attribute with a name typed by the user
+res_each = processing.run("agriprecisa:idw_vector_grid", {
+    "BOUNDARY": boundary, "POINTS": points, "FIELDS": ["argila", "pH"],
+    "TOLERANCE": 50, "POWER": 2, "RADIUS": 0, "PIXEL": 5, "CELL_SIZE": 5,
+    "OUTPUT_MODE": 1, "OUTPUT_NAME": "Area12", "RASTER_FOLDER": os.path.join(tmp, "each")})
+_each = sorted(n for n in os.listdir(os.path.join(tmp, "each")) if n.endswith(".shp"))
+print("one file per attribute:", _each)
+if _each != ["Area12_argila.shp", "Area12_pH.shp", "talhao_Grade Padrão_5x5.shp"]:
+    errors.append(f"one file per attribute: unexpected files {_each}")
+elif [f.name() for f in QgsVectorLayer(os.path.join(tmp, "each", "Area12_pH.shp"), "x", "ogr").fields()] != ["id", "pH"]:
+    errors.append("a file per attribute should hold only id and that attribute")
+if any("_IDW_" in n for n in os.listdir(os.path.join(tmp, "rasters")) if n.endswith(".shp")):
     errors.append("the separate _IDW_ result file should no longer be created")
 if grid.featureCount() == 0:
     errors.append("empty grid")
@@ -99,10 +119,11 @@ boundary.selectAll()
 ctx = QgsProcessingContext(); ctx.setProject(QgsProject.instance())
 from agriprecisa.core.paths import grid_file_name
 grid_path2 = os.path.join(tmp, grid_file_name("talhao", 10))
+out_path2 = os.path.join(tmp, "Interpolados.shp")
 job = IdwJob(QgsProcessingFeatureSourceDefinition(boundary.id(), True),
              features_extent(boundary.getSelectedFeatures()), boundary.crs(),
              [(points, "argila"), (points, "pH")], 50, 2, 100, 3, tmp,
-             grid_path2, "_t", cell_size=10)
+             out_path2, "_t", cell_size=10, grid_path=grid_path2)
 r = run_idw_job(job, ctx, QgsProcessingFeedback())
 print("Wizard pipeline layers:", [l["mean_field"] for l in r["layers"]], "n:", [l["n"] for l in r["layers"]])
 if [l["n"] for l in r["layers"]] != [20, 19]:
@@ -126,9 +147,9 @@ def check_result(path, label):
 
 # cell 10 m, pixel 3 m (not aligned): whole cells, clipped only at the end
 check_result(r["output"], "10x10 cells / 3 m pixel")
-if r["output"] != grid_path2 or any("_IDW_" in n and n.endswith(".shp") for n in os.listdir(tmp)):
-    errors.append("the only result should be '<boundary>_Grade Padrão_10x10.shp'")
-saved = QgsVectorLayer(grid_path2, "g", "ogr")
+if r["output"] != out_path2 or r["grid"] != grid_path2 or r["outputs"] != [out_path2]:
+    errors.append("results should be Interpolados.shp and '<boundary>_Grade Padrão_10x10.shp'")
+saved = QgsVectorLayer(out_path2, "g", "ogr")
 _names = [f.name() for f in saved.fields()]
 _ids = sorted(f["id"] for f in saved.getFeatures())
 print("Standard grid:", os.path.basename(grid_path2), _names, len(_ids), "cells, ids", _ids[:3], "...", _ids[-1:])
@@ -149,48 +170,30 @@ if min(ext.xMinimum() - r_xmin, r_xmax - ext.xMaximum(), ext.yMinimum() - r_ymin
     errors.append("raster should extend at least 100 m beyond the boundary")
 ds = None
 
-# 1.8.0: running again adds columns to the standard grid and keeps the previous ones
-apath = os.path.join(tmp, grid_file_name("append", 10))
+# 2.4.0: the files are replaced (no more merging of columns of previous runs)
+apath = os.path.join(tmp, "append.shp")
 def _run_attrs(attrs, pts=points):
     j = IdwJob(boundary, boundary.extent(), boundary.crs(), [(pts, a) for a in attrs],
                50, 2, 100, 3, tmp, apath, "_a", cell_size=10)
     return run_idw_job(j, ctx, QgsProcessingFeedback())
 _run_attrs(["argila"])
-first_vals = {f["id"]: f["argila"] for f in QgsVectorLayer(apath, "a", "ogr").getFeatures()}
 r_a = _run_attrs(["pH"])
 la = QgsVectorLayer(apath, "a", "ogr")
-print("Append run:", [f.name() for f in la.fields()], "kept:", r_a["kept"])
-if [f.name() for f in la.fields()] != ["id", "pH", "argila"] or r_a["kept"] != ["argila"]:
-    errors.append("a second run should add pH and keep argila")
-elif any(abs(f["argila"] - first_vals[f["id"]]) > 1e-9 for f in la.getFeatures()):
-    errors.append("kept column values should stay attached to the same IDs")
+print("Second run:", [f.name() for f in la.fields()], r_a["grid"])
+if [f.name() for f in la.fields()] != ["id", "pH"] or r_a["grid"] is not None:
+    errors.append("a second run should replace the file; no Grade Padrão without grid_path")
 la = None
-r_a = _run_attrs(["argila"])
-la = QgsVectorLayer(apath, "a", "ogr")
-if [f.name() for f in la.fields()] != ["id", "argila", "pH"]:
-    errors.append("an attribute computed again should replace its column, not create argila_2")
-la = None
-# a file that does not match the grid (e.g. an old whole-cell standard grid) is replaced
-mism = os.path.join(tmp, grid_file_name("mism", 10))
-processing.run("native:creategrid", {"TYPE": 2,
-    "EXTENT": f"{X0-50},{X0+50},{Y0-50},{Y0+50} [EPSG:31982]", "HSPACING": 10, "VSPACING": 10,
-    "HOVERLAY": 0, "VOVERLAY": 0, "CRS": boundary.crs(), "OUTPUT": mism})
-j = IdwJob(boundary, boundary.extent(), boundary.crs(), [(points, "argila")],
-           50, 2, 100, 3, tmp, mism, "_m", cell_size=10)
-r_m = run_idw_job(j, ctx, QgsProcessingFeedback())
-lm = QgsVectorLayer(mism, "m", "ogr")
-print("Mismatch:", [f.name() for f in lm.fields()], r_m["warnings"][:1])
-if [f.name() for f in lm.fields()] != ["id", "argila"] or not any(("substituído" in w or "replaced" in w) for w in r_m["warnings"]):
-    errors.append("an incompatible old file should be replaced with a warning")
-lm = None
 
 # existing grid chosen by the user (here: a 10 m grid covering a larger area)
 big = processing.run("native:creategrid", {"TYPE": 2,
     "EXTENT": f"{X0-200},{X0+400},{Y0-200},{Y0+350} [EPSG:31982]", "HSPACING": 10, "VSPACING": 10,
     "HOVERLAY": 0, "VOVERLAY": 0, "CRS": boundary.crs(), "OUTPUT": "memory:"})["OUTPUT"]
 job_e = IdwJob(boundary, boundary.extent(), boundary.crs(), [(points, "argila"), (points, "pH")],
-               50, 2, 100, 3, tmp, os.path.join(tmp, "existing.shp"), "_e", grid_input=big)
+               50, 2, 100, 3, tmp, os.path.join(tmp, "existing.shp"), "_e", grid_input=big,
+               grid_path=os.path.join(tmp, "nao_deve_existir.shp"))
 r_e = run_idw_job(job_e, ctx, QgsProcessingFeedback())
+if r_e["grid"] is not None or os.path.exists(os.path.join(tmp, "nao_deve_existir.shp")):
+    errors.append("an existing grid should not create a Grade Padrão")
 lyr_e = check_result(r_e["output"], "existing grid")
 # an existing grid chosen by the user keeps its own columns (only generated grids are cleaned)
 if [f.name() for f in lyr_e.fields()][:5] != ["id", "left", "top", "right", "bottom"]:
@@ -241,33 +244,67 @@ for lang in ("pt", "en", "es"):
 class W: power = 2.0; pixel = 10.0
 first = idw_wizard.load_results(r, W)
 group = QgsProject.instance().layerTreeRoot().findGroup(i18n.tr("group_name"))
-print("group children:", [c.name() for c in group.children()])
-if len(group.children()) != 2:
-    errors.append("expected 2 layers in group")
+_children = [c.name() for c in group.children()]
+print("group children:", _children)
+# 2.4.0: one layer per attribute named "[file] | [attribute] | IDW ...", and the Grade Padrão
+if len(_children) != 3 or not _children[0].startswith("Interpolados | argila") or \
+        _children[2] != "talhao_Grade Padrão_10x10":
+    errors.append(f"expected 2 attribute layers named after the file and the Grade Padrão, got {_children}")
 rend = first.renderer()
 if not isinstance(rend, QgsGraduatedSymbolRenderer) or len(rend.ranges()) != 5:
     errors.append("graduated renderer with 5 classes not applied")
 print("classes:", [f"{x.lowerValue():.1f}-{x.upperValue():.1f}" for x in rend.ranges()])
 
-# 1.8.0: before rewriting the standard grid, the wizard removes the layers that read it
-# (they would lock the file on Windows) and loads the kept columns again afterwards
+# before rewriting a file, the wizard removes the layers that read it (they would lock it on Windows)
 removed = idw_wizard.release_output(r["output"])
-print("Released layers:", removed)
 left_over = [l for l in QgsProject.instance().mapLayers().values()
              if l.source().split("|")[0] == r["output"]]
+print("Released layers:", len(removed))
 if len(removed) != 2 or left_over:
-    errors.append("layers reading the standard grid should be removed before rewriting it")
-_j = IdwJob(QgsProcessingFeatureSourceDefinition(boundary.id(), True),
-            features_extent(boundary.getSelectedFeatures()), boundary.crs(),
-            [(points, "pH")], 50, 2, 100, 3, tmp, r["output"], "_w", cell_size=10)
+    errors.append("layers reading the output should be removed before rewriting it")
+# one file per attribute: one layer per file, named "[file] | IDW ..."
+_each_paths = [os.path.join(tmp, "Area_argila.shp"), os.path.join(tmp, "Area_pH.shp")]
+_j = IdwJob(boundary, boundary.extent(), boundary.crs(), [(points, "argila"), (points, "pH")],
+            50, 2, 100, 3, tmp, _each_paths[0], "_w", cell_size=10, attribute_paths=_each_paths)
 _r = run_idw_job(_j, ctx, QgsProcessingFeedback())
 idw_wizard.load_results(_r, W)
-idw_wizard.reload_previous(_r, removed)
-names_now = sorted(l.name() for l in QgsProject.instance().mapLayers().values()
-                   if l.source().split("|")[0] == r["output"])
-print("After rerun:", _r["kept"], names_now)
-if _r["kept"] != ["argila"] or not any(n == removed[0][0] for n in names_now if "argila" in n):
-    errors.append("the layer of the kept column (argila) should be loaded again with its name")
+_names = sorted(l.name() for l in QgsProject.instance().mapLayers().values()
+                if l.source().split("|")[0] in _each_paths)
+print("per attribute layers:", _names)
+if _r["outputs"] != _each_paths or len(_names) != 2 or not all(n.split(" | ")[0] in ("Area_argila", "Area_pH") for n in _names):
+    errors.append("one file per attribute: one layer per file named after it")
+
+# 2.4.0: cells too small to hold a pixel centre take the value of the pixel at their centre
+from qgis.core import QgsRectangle
+tiny = QgsVectorLayer("Polygon?crs=EPSG:31982&field=id:integer", "tiny", "memory")
+_tf = []
+for _k, (_x, _y, _sz) in enumerate([(60, 60, 0.4), (100, 30, 0.3), (0, 0, 200)], start=1):
+    _f = QgsFeature(tiny.fields())
+    _f.setGeometry(QgsGeometry.fromRect(QgsRectangle(X0 + _x, Y0 + _y, X0 + _x + _sz, Y0 + _y + min(_sz, 125))))
+    _f.setAttributes([_k])
+    _tf.append(_f)
+tiny.dataProvider().addFeatures(_tf)
+_jt = IdwJob(boundary, boundary.extent(), boundary.crs(), [(points, "argila")],
+             50, 2, 100, 3, tmp, os.path.join(tmp, "tiny.shp"), "_tiny", grid_input=tiny)
+_rt = run_idw_job(_jt, ctx, QgsProcessingFeedback())
+_vals = {f["id"]: f["argila"] for f in QgsVectorLayer(_rt["output"], "t", "ogr").getFeatures()}
+print("tiny polygons:", _vals, _rt["warnings"][:1])
+if any(v is None or v != v for v in _vals.values()):
+    errors.append("tiny polygons should not end without value")
+# the safety net itself: a NULL mean takes the value of the pixel at the centre of the cell
+from agriprecisa.core.pipeline import fill_empty_means, raster_value_at
+_nl = QgsVectorLayer("Polygon?crs=EPSG:31982&field=id:integer&field=argila:double", "n", "memory")
+_f = QgsFeature(_nl.fields())
+_f.setGeometry(QgsGeometry.fromRect(QgsRectangle(X0 + 60, Y0 + 60, X0 + 60.4, Y0 + 60.4)))
+_f.setAttributes([1, None])
+_nl.dataProvider().addFeatures([_f])
+_info = [{"mean_field": "argila", "raster": _rt["layers"][0]["raster"]}]
+_n_f = fill_empty_means(_nl, _info, ctx)
+_v = next(_nl.getFeatures())["argila"]
+_expected = raster_value_at(_rt["layers"][0]["raster"], X0 + 60.2, Y0 + 60.2)
+print("NULL mean filled:", _n_f, _v, _expected)
+if _n_f != 1 or _v is None or abs(_v - _expected) > 1e-3:
+    errors.append("a NULL mean should take the value of the pixel at the centre")
 
 
 # 3b) Step 2: "name [EPSG:xxxx]" and a warning icon (with tooltip) to the right for non-metric layers
@@ -603,6 +640,36 @@ for lbl in (q3.label_p_text, q3.label_r_text, q3.label_spacing):
 shot4 = os.environ.get("AGRIPRECISA_SHOT4")
 if shot4:
     wz2.grab().save(shot4)
+# 2.4.0: step 4: one file or one file per attribute, optional name, Grade Padrão and existing files
+wz2.next()
+q4 = wz2.currentPage()
+_files = q4.label_files.text()
+print("IDW step 4:", _files)
+if not q4.radio_single.isChecked() or "Interpolados.shp" not in _files or "Grade Padrão" not in _files:
+    errors.append("IDW step 4 should start with one file, Interpolados.shp, and show the Grade Padrão")
+q4.radio_each.setChecked(True)
+q4.edit_name.setText("Area12")
+_out = q4.output_paths()
+print("IDW step 4 per attribute:", sorted(os.path.basename(v) for v in _out.values()))
+if sorted(os.path.basename(v) for k, v in _out.items() if k != "grid") != ["Area12_CE.shp", "Area12_CE2.shp"]:
+    errors.append("IDW step 4: one file per attribute with the name as prefix")
+q4.edit_name.setText("")
+if "em branco" not in q4.edit_name.placeholderText():
+    errors.append("IDW step 4: placeholder should explain the blank name")
+from agriprecisa.core import paths as _pm
+_asked_idw = []
+q4.ask_existing = lambda taken, n: (_asked_idw.append((sorted(os.path.basename(t) for t in taken), n)), _pm.ADD_SUFFIX)[1]
+_first_out = [v for k, v in q4.output_paths().items() if k != "grid"][0]
+open(_first_out, "w").close()                                  # one output already exists
+if not q4.validatePage() or not _asked_idw:
+    errors.append("IDW step 4: an existing file should be reported")
+print("IDW existing:", _asked_idw, [os.path.basename(p) for p in wz2.output_paths], os.path.basename(wz2.grid_path or ""))
+if not all(p.endswith("_2.shp") for p in wz2.output_paths) or not (wz2.grid_path or "").endswith("_2.shp"):
+    errors.append("IDW step 4: Keep both should add _2 to every output, the Grade Padrão included")
+os.remove(_first_out)
+_asked_idw.clear()
+if not q4.validatePage() or _asked_idw or wz2.output_mode != _pm.OUTPUT_PER_ATTRIBUTE:
+    errors.append("IDW step 4: without existing files nothing should be asked")
 wz2.hide()
 
 class _Log(QgsProcessingFeedback):
@@ -880,6 +947,25 @@ def _check_buttons(step):
     app.processEvents()
 
 
+def _check_fixed_drawings(page, views, step):
+    """2.4.0: scrolling the options panel on the right must not move the drawings."""
+    if any(page.scroll_area.isAncestorOf(v) for v in views):
+        errors.append(f"wizard step {step}: drawings should not be inside the options panel")
+    _wz.resize(1140, 600)
+    app.processEvents()
+    _before = [v.mapTo(_wz, v.rect().topLeft()) for v in views]
+    _bar = page.scroll_area.verticalScrollBar()
+    _bar.setValue(_bar.maximum())
+    app.processEvents()
+    if [v.mapTo(_wz, v.rect().topLeft()) for v in views] != _before:
+        errors.append(f"wizard step {step}: drawings moved when the options panel scrolled")
+    if _bar.maximum() == 0:
+        print(f"step {step}: options panel fits without scrolling at 1140 x 600")
+    _bar.setValue(0)
+    _wz.resize(1140, 820)
+    app.processEvents()
+
+
 _p1 = _wz.currentPage()
 _p1.combo_dsm.setLayer(_dsm_layer)
 app.processEvents()
@@ -914,7 +1000,7 @@ if _wz.source.rgb is None or abs(_p1.spin_spacing.value() - 3.6) > 0.05:
     errors.append("wizard step 1: RGB layer not used or spacing lost")
 # 2.2.1: zoom (smaller window read again at full resolution), wheel and drag to pan
 from qgis.PyQt.QtTest import QTest
-from qgis.PyQt.QtCore import QPoint
+from qgis.PyQt.QtCore import QPoint, QUrl
 _p1.zoom_bar.button_in.click()
 app.processEvents()
 _ext1 = _p1.view.extent
@@ -961,6 +1047,7 @@ _wz.next()
 _p2 = _wz.currentPage()
 app.processEvents()
 _check_buttons(2)
+_check_fixed_drawings(_p2, [_p2.overview, _p2.overview_dtm, _p2.view_dsm, _p2.view_dtm, _p2.profile], 2)
 _pv = _wz.preview
 _err_dtm = float(_np.nanmedian(_np.abs(_pv.c_dtm - _np.nanmedian(_pv.c_dtm))))
 print(f"wizard step 2: soil {_pv.soil_pct:.1f}%, slope used {_pv.slope_used:.1f}%, profile points {len(_p2.profile.dsm)}")
@@ -974,39 +1061,144 @@ if _p2.view_dtm.image is None or _p2.profile.dsm is None or not (40 < _pv.soil_p
 _hrow = _np.nanmedian(_pv.c_height[_pv.c_valid & ~_pv.c_soil])
 if abs(_hrow - 2.0) > 0.2:
     errors.append(f"wizard step 2: preview plant height {_hrow:.2f} m")
-_p2.slider_slope.setValue(20)
-if "20" not in _p2.labels["slope"].text() or "informada" not in _p2.texts["slope"].text():
-    errors.append("wizard step 2: slope slider not applied")
-_p2.slider_slope.setValue(0)
-if "automática" not in _p2.texts["slope"].text():
+def _setf(page, key, value):
+    """Set a step field and run the pending preview at once (2.4.0: the preview waits a pause)."""
+    page.fields[key].setValue(value)
+    page.debounce.flush()
+
+
+# 2.4.0: numeric fields with step buttons instead of sliders
+_f = _p2.fields["tol"]
+if (_f.spin.decimals(), sorted(round(abs(d), 2) for d in _f.buttons)) != (2, [0.01, 0.01, 0.1, 0.1]):
+    errors.append("wizard step 2: tolerance field should have 2 decimals and steps 0.01 and 0.10")
+if sorted(round(abs(d), 2) for d in _p2.fields["factor"].buttons) != [0.1, 0.1, 0.5, 0.5]:
+    errors.append("wizard step 2: factor field should have steps 0.1 and 0.5")
+_key0 = _wz.preview.key
+_f.buttons[0.01].click()
+_f.buttons[0.01].click()
+_f.buttons[0.1].click()
+if not _p2.debounce.timer.isActive() or _wz.preview.key != _key0:
+    errors.append("wizard step 2: the preview should wait for a pause before recomputing")
+_p2.debounce.flush()
+print("step 2 tolerance after +0.01 +0.01 +0.10:", _wz.tolerance)
+if abs(_wz.tolerance - 0.37) > 1e-9 or _wz.preview.key == _key0:
+    errors.append("wizard step 2: step buttons")
+_f.button_reset.click()
+_p2.debounce.flush()
+if abs(_wz.tolerance - 0.25) > 1e-9 or _f.button_reset.isEnabled():
+    errors.append("wizard step 2: restore button")
+_f.spin.lineEdit().setText("0" + _f.spin.locale().decimalPoint() + "30")   # typed, applied with Enter
+QTest.keyClick(_f.spin, Qt.Key.Key_Return)
+_p2.debounce.flush()
+if abs(_wz.tolerance - 0.30) > 1e-9:
+    errors.append(f"wizard step 2: typed value not applied ({_wz.tolerance})")
+# Regression 2.4.0: Enter in a field pressed the wizard's Next button and skipped the step
+if _wz.currentPage() is not _p2:
+    errors.append("wizard step 2: Enter in a field should not go to the next step")
+    _wz.back()
+_setf(_p2, "tol", 0.25)
+_f.setValue(5.0)                                  # beyond the range: clamped to the maximum
+_p2.debounce.flush()
+if abs(_wz.tolerance - 1.0) > 1e-9 or _f.buttons[0.1].isEnabled():
+    errors.append("wizard step 2: field should stop at the maximum and disable +")
+_setf(_p2, "tol", 0.25)
+# 2.4.0: values under the cursor
+_ext = _p2.view_dsm.extent
+_p2.on_hover((_ext[0] + _ext[2]) / 2, (_ext[1] + _ext[3]) / 2)
+print("cursor:", _p2.label_cursor.text())
+if "MDS" not in _p2.label_cursor.text() or "altura" not in _p2.label_cursor.text():
+    errors.append("wizard step 2: value under the cursor")
+_p2.view_dsm.left.emit()
+if "Passe o mouse" not in _p2.label_cursor.text():
+    errors.append("wizard step 2: cursor text should reset when the mouse leaves")
+_setf(_p2, "slope", 20)
+if "informada" not in _p2.texts["slope"].text():
+    errors.append("wizard step 2: slope field not applied")
+_setf(_p2, "slope", 0)
+if "automática" not in _p2.texts["slope"].text() or _p2.fields["slope"].spin.text() != "automática":
     errors.append("wizard step 2: automatic slope text")
-_p2.slider_tol.setValue(80)
+_setf(_p2, "tol", 0.80)
 if "alta" not in _p2.texts["tol"].text():
     errors.append("wizard step 2: tolerance text")
-_p2.slider_tol.setValue(25)
-_p2.slider_factor.setValue(10)
+_setf(_p2, "tol", 0.25)
+_setf(_p2, "factor", 1.0)
 if "estreita" not in _p2.texts["factor"].text():
     errors.append("wizard step 2: factor text")
-_p2.slider_factor.setValue(15)
+_setf(_p2, "factor", 1.5)
 # 2.3.0: method and furrow removal
-if "desligada" not in _p2.labels["furrows"].text() or "desligada" not in _p2.texts["furrows"].text():
+if _p2.fields["furrows"].spin.text() != "desligada" or "desligada" not in _p2.texts["furrows"].text():
     errors.append("wizard step 2: furrow removal should start off")
-_p2.slider_furrows.setValue(10)                     # 0.50 x spacing
+_setf(_p2, "furrows", 0.5)                         # 0.50 x spacing
 if _wz.furrows != 0.5 or "recomendada" not in _p2.texts["furrows"].text():
-    errors.append("wizard step 2: furrow slider")
+    errors.append("wizard step 2: furrow field")
 if float(_np.nanmin(_wz.preview.c_height)) < 0:
     errors.append("wizard step 2: height below 0 with furrow removal")
+# 2.4.0: options stay in place when the explanations change (height of the longest text)
+_wz.resize(1140, 820)
+app.processEvents()
+
+
+def _ypos(widgets):
+    app.processEvents()
+    return [x.mapTo(_p2, x.rect().topLeft()).y() for x in widgets]
+
+
+_watch = [_p2.fields["factor"], _p2.fields["tol"], _p2.fields["slope"], _p2.fields["furrows"], _p2.combo_method]
+_y0 = _ypos(_watch)
+for _key, _vals in (("tol", (0.03, 0.80, 0.25)), ("factor", (1.0, 3.0, 1.5)), ("slope", (20, 0)),
+                    ("furrows", (0.2, 0.9, 0.0))):
+    for _v in _vals:
+        _setf(_p2, _key, _v)
+        if _ypos(_watch) != _y0:
+            errors.append(f"wizard step 2: options moved when {_key} changed to {_v}")
+            break
+_p2.combo_method.setCurrentIndex(1)
+_p2.combo_method.setCurrentIndex(0)
+if _ypos(_watch) != _y0:
+    errors.append("wizard step 2: options moved when the method changed")
+# 2.4.0: DTM of the whole field beside the whole DSM, grey or RdYlGn with one shared scale
+_fd = _wz.preview.field(_wz)
+_fl = _wz.source.field_low
+_rows_removed = float(_np.nanmean((_fl - _fd)[_np.isfinite(_fd)] > 1.0))
+print(f"field DTM: {_fd.shape}, plant pixels removed {_rows_removed:.2f}, scale: {_p2.label_scale.text()[:60]}")
+if _p2.overview_dtm.image is None or _fd.shape != _wz.source.field_mean.shape:
+    errors.append("wizard step 2: whole-field DTM miniature not shown")
+if not (0.25 < _rows_removed < 0.65):
+    errors.append(f"wizard step 2: whole-field DTM should pass under the rows ({_rows_removed:.2f})")
+if _p2.overview_dtm.window != _p2.overview.window:
+    errors.append("wizard step 2: red square should be on both miniatures")
+_img = _p2.overview_dtm.image
+_c = _img.pixelColor(_img.width() // 2, _img.height() // 2)
+if _c.red() != _c.green() or _c.green() != _c.blue():
+    errors.append("wizard step 2: miniatures should start in grey")
+_p2.combo_colors.setCurrentIndex(1)
+app.processEvents()
+_img = _p2.overview_dtm.image
+_cs = {(_img.pixelColor(_x, _y).red(), _img.pixelColor(_x, _y).green(), _img.pixelColor(_x, _y).blue())
+       for _x in range(0, _img.width(), 7) for _y in range(0, _img.height(), 7)}
+if _wz.field_colors != _mw.COLOR_RDYLGN or not any(r > g + 20 for r, g, b in _cs) or not any(g > r + 20 for r, g, b in _cs):
+    errors.append("wizard step 2: RdYlGn colours (red and green expected on a sloping field)")
+if "vermelho" not in _p2.label_scale.text():
+    errors.append("wizard step 2: colour scale legend")
+_key_f = _wz.preview.field_key
+_setf(_p2, "tol", 0.30)
+if _wz.preview.field_key == _key_f:
+    errors.append("wizard step 2: whole-field DTM should follow the settings")
+_setf(_p2, "tol", 0.25)
+if _shot_dir:
+    _wz.grab().save(os.path.join(_shot_dir, "mdt_etapa2_rdylgn.png"))
+_p2.combo_colors.setCurrentIndex(0)
 _p2.combo_method.setCurrentIndex(1)
 app.processEvents()
-print("step 2 slope-based:", round(_wz.preview.soil_pct, 1), "% soil,", _p2.labels["slope"].text(), "|", _p2.text_method.text()[:40])
-if _wz.method != 1 or "30%" not in _p2.labels["slope"].text() or "Vosselman" not in _p2.text_method.text():
+print("step 2 slope-based:", round(_wz.preview.soil_pct, 1), "% soil,", _p2.fields["slope"].spin.text(), "|", _p2.text_method.text()[:40])
+if _wz.method != 1 or "30%" not in _p2.fields["slope"].spin.text() or "Vosselman" not in _p2.text_method.text():
     errors.append("wizard step 2: slope-based method")
 if not (40 < _wz.preview.soil_pct < 75):
     errors.append("wizard step 2: slope-based preview")
 if _shot_dir:
     _wz.grab().save(os.path.join(_shot_dir, "mdt_etapa2_vosselman.png"))
 _p2.combo_method.setCurrentIndex(0)
-_p2.slider_furrows.setValue(0)
+_setf(_p2, "furrows", 0)
 _p2.zoom_bar.button_in.click()
 app.processEvents()
 print("zoom step 2:", _wz.preview.c_dsm.shape, "extent", round(_p2.view_dsm.extent[2] - _p2.view_dsm.extent[0], 2))
@@ -1022,53 +1214,70 @@ _wz.next()
 _p3 = _wz.currentPage()
 app.processEvents()
 _check_buttons(3)
+_check_fixed_drawings(_p3, [_p3.overview, _p3.view], 3)
 _ov = _p3.view.overlay
 if _p3.view.image is None or _ov is None:
     errors.append("wizard step 3: mask preview not shown")
 _txt0 = _p3.label_numbers.text()
-_p3.slider_h.setValue(50)                        # 2.50 m: above the hedges, no plants
+_p3.field_h.setValue(2.50)                       # 2.50 m: above the hedges, no plants
+_p3.debounce.flush()
 _txt1 = _p3.label_numbers.text()
 print("wizard step 3:", _txt0[:70], "||", _txt1[:70])
 if "<b>0" not in _txt1 or _txt0 == _txt1:
     errors.append("wizard step 3: minimum height does not change the mask")
-_p3.slider_h.setValue(6)
-# 2.2.1: zoom and outline
+_p3.field_h.setValue(0.30)
+_p3.debounce.flush()
+# 2.4.0: the histogram of the heights was tried and removed at the author's request
+if hasattr(_p3, "histogram"):
+    errors.append("wizard step 3: the histogram should be gone")
+# 2.4.0: options stay in place when the explanation of the minimum height changes
+app.processEvents()
+_y3 = [x.mapTo(_p3, x.rect().topLeft()).y() for x in (_p3.field_h, _p3.field_alpha)]
+# 2.4.0: the "Suggest values" button was tried and removed at the author's request
+if hasattr(_p3, "button_suggest") or hasattr(_p2, "button_suggest"):
+    errors.append("wizard: the Suggest values button should be gone")
+for _v in (0.05, 2.9, 0.30):
+    _p3.field_h.setValue(_v)
+    _p3.debounce.flush()
+    app.processEvents()
+    if [x.mapTo(_p3, x.rect().topLeft()).y() for x in (_p3.field_h, _p3.field_alpha)] != _y3:
+        errors.append(f"wizard step 3: options moved (minimum height {_v})")
+        break
+_p3.field_h.setValue(0.30)
+_p3.debounce.flush()
+_ext = _p3.view.extent
+_p3.on_hover((_ext[0] + _ext[2]) / 2, (_ext[1] + _ext[3]) / 2)
+if "(planta)" not in _p3.label_cursor.text() and "(solo)" not in _p3.label_cursor.text():
+    errors.append("wizard step 3: cursor should say plant or soil")
+# 2.4.0: the outline display was removed; the mask is always a translucent green fill
+if hasattr(_p3, "combo_mode") or hasattr(_wz, "mask_outline"):
+    errors.append("wizard step 3: outline option should be gone")
 _p3.zoom_bar.button_in.click()
 _p3.zoom_bar.button_in.click()                   # 7.5 m
 app.processEvents()
 if _p3.view.overlay.width() != 30 or _p3.background.width() != 30 or abs(_p3.view.extent[2] - _p3.view.extent[0] - 7.5) > 1e-9:
     errors.append("wizard zoom: step 3 mask and image not at 7.5 m")
-
-
-def _opaque(img):
-    return sum(1 for _y in range(img.height()) for _x in range(img.width()) if img.pixelColor(_x, _y).alpha() > 0)
-
-
-_fill_px = _opaque(_p3.view.overlay)
-_p3.combo_mode.setCurrentIndex(1)
-app.processEvents()
-_line_px = _opaque(_p3.view.overlay)
 _col = next((_p3.view.overlay.pixelColor(_x, _y) for _y in range(30) for _x in range(30)
              if _p3.view.overlay.pixelColor(_x, _y).alpha() > 0), None)
-print(f"mask fill {_fill_px} px, outline {_line_px} px, outline colour {_col.name() if _col else None}")
-if not (0 < _line_px < _fill_px) or _col is None or _col.name() != "#ffdc00":
-    errors.append("wizard step 3: outline mode")
-if not _wz.mask_outline:
-    errors.append("wizard step 3: outline choice not kept")
-if _shot_dir:
-    _wz.grab().save(os.path.join(_shot_dir, "mdt_etapa3_zoom_contorno.png"))
-_p3.combo_mode.setCurrentIndex(0)
+if _col is None or (_col.red(), _col.green(), _col.blue()) != _mw.PLANT_RGBA:
+    errors.append("wizard step 3: mask should be a green fill")
 _p3.zoom_bar.button_out.click()
 _p3.zoom_bar.button_out.click()
 app.processEvents()
-_p3.slider_alpha.setValue(18)                    # 90 percent transparent
-if _p3.label_alpha.text() != "90%":
+_p3.field_alpha.setValue(90)                     # 90 percent transparent
+_p3.debounce.flush()
+if _wz.alpha != 90 or _p3.field_alpha.spin.text() != "90 %":
     errors.append("wizard step 3: transparency not applied")
 app.processEvents()
 if _shot_dir:
-    _p3.slider_alpha.setValue(10)
+    _p3.field_alpha.setValue(50)
+    _p3.debounce.flush()
     app.processEvents()
     _wz.grab().save(os.path.join(_shot_dir, "mdt_etapa3.png"))
+# 2.4.0: step 4 starts in the last folder used (made deterministic for the test)
+_folder4 = os.path.join(_mdt_dir, "wizard")
+os.makedirs(_folder4, exist_ok=True)
+QgsSettings().setValue(_mw.LAST_FOLDER_KEY, _folder4)
 _wz.next()
 
 # Step 4: outputs with path and name, all on by default
@@ -1079,12 +1288,43 @@ _paths = {k: _p4.files[k].filePath() for k in _p4.files}
 print("wizard step 4 defaults:", {k: os.path.basename(v) for k, v in _paths.items()})
 if not all(c.isChecked() for c in _p4.checks.values()):
     errors.append("wizard step 4: outputs should all be on by default")
-_folder4 = os.path.join(_mdt_dir, "wizard")
-for _k, _name in (("OUT_DTM", "DSM_teste_MDT.tif"), ("OUT_HEIGHT", "DSM_teste_Altura.tif"),
-                  ("OUT_MASK", "DSM_teste_Mascara_planta.tif"), ("OUT_POLYGONS", "DSM_teste_Poligonos_planta.shp")):
+if os.path.normpath(_p4.folder.filePath()) != os.path.normpath(_folder4) or "última" not in _p4.label_folder.text():
+    errors.append("wizard step 4: should start in the last folder used")
+# 2.4.0: the prefix starts empty and the names keep only the suffixes
+for _k, _name in (("OUT_DTM", "MDT.tif"), ("OUT_HEIGHT", "Altura.tif"),
+                  ("OUT_MASK", "Mascara_planta.tif"), ("OUT_POLYGONS", "Poligonos_planta.shp")):
     if os.path.basename(_paths[_k]) != _name:
-        errors.append(f"wizard step 4: default name of {_k}")
-    _p4.files[_k].setFilePath(os.path.join(_folder4, _name))
+        errors.append(f"wizard step 4: default name of {_k} ({os.path.basename(_paths[_k])})")
+# 2.4.0: default folder = last folder used; the first time, the project folder
+_home4 = os.path.join(_mdt_dir, "projeto")
+os.makedirs(_home4, exist_ok=True)
+os.makedirs(_folder4, exist_ok=True)
+if _mw.default_folder(_folder4, _home4) != (_folder4, "mdt_w4_from_last"):
+    errors.append("wizard step 4: the last folder should come first")
+if _mw.default_folder("", _home4) != (_home4, "mdt_w4_from_project") or \
+        _mw.default_folder(os.path.join(_mdt_dir, "apagada"), _home4)[0] != _home4:
+    errors.append("wizard step 4: the project folder should be used the first time")
+if _mw.default_folder("", "")[1] != "mdt_w4_no_folder":
+    errors.append("wizard step 4: no folder at all")
+# 2.4.0: output folder and prefix rebuild every name
+if _p4.prefix.text() != "" or "MDT.tif" not in _p4.label_example.text():
+    errors.append(f"wizard step 4: prefix should start empty, got {_p4.prefix.text()}")
+_p4.folder.setFilePath(_folder4)
+_p4.prefix.setText("Talhao 12")
+_p4.prefix.textEdited.emit("Talhao 12")
+_names = {k: _p4.files[k].filePath() for k in _p4.files}
+print("step 4 with folder and prefix:", {k: os.path.basename(v) for k, v in _names.items()})
+if _names["OUT_DTM"] != os.path.join(_folder4, "Talhao_12_MDT.tif") or \
+        _names["OUT_POLYGONS"] != os.path.join(_folder4, "Talhao_12_Poligonos_planta.shp"):
+    errors.append("wizard step 4: folder and prefix should build the file names")
+if "Talhao_12_MDT.tif" not in _p4.label_example.text():
+    errors.append("wizard step 4: example of the generated name")
+_p4.prefix.setText("")
+_p4.prefix.textEdited.emit("")                   # empty prefix again: suffixes only
+for _k, _name in (("OUT_DTM", "MDT.tif"), ("OUT_HEIGHT", "Altura.tif"),
+                  ("OUT_MASK", "Mascara_planta.tif"), ("OUT_POLYGONS", "Poligonos_planta.shp")):
+    if _p4.files[_k].filePath() != os.path.join(_folder4, _name):
+        errors.append(f"wizard step 4: empty prefix should keep only the suffix ({_k})")
 _p4.files["OUT_HEIGHT"].setFilePath(os.path.join(_folder4, "minha_altura"))   # no extension
 _p4.checks["OUT_DTM"].setChecked(False)
 if _p4.files["OUT_DTM"].isEnabled():
@@ -1097,17 +1337,79 @@ if not _p4.validatePage():
     errors.append("wizard step 4: valid outputs rejected")
 if set(_wz.outputs) != {"OUT_HEIGHT", "OUT_MASK", "OUT_POLYGONS"} or not _wz.outputs["OUT_HEIGHT"].endswith("minha_altura.tif"):
     errors.append(f"wizard step 4: outputs {_wz.outputs}")
+if os.path.normpath(QgsSettings().value(_mw.LAST_FOLDER_KEY, "")) != os.path.normpath(_folder4):
+    errors.append("wizard step 4: chosen folder should be remembered")
+# 2.4.0: Help with figures in a resizable window
+_wz.show_help()
+app.processEvents()
+if "Exemplo" not in _wz.help_dialog.browser.toPlainText() or _wz.help_dialog.isModal():
+    errors.append("wizard step 4: Help should show examples in a non-modal window")
+_wz.help_dialog.close()
+for _i, _page_key in enumerate(("mdt_help_page1", "mdt_help_page2", "mdt_help_page3")):
+    _dlg_h = _mw.HelpDialog(i18n.tr(_page_key), _wz)
+    _html = _dlg_h.browser.toHtml()
+    for _src in __import__("re").findall(r'<img src="([^"]+)"', i18n.tr(_page_key)):
+        _res_img = _dlg_h.browser.loadResource(2, QUrl(_src))
+        if _res_img is None or (hasattr(_res_img, "isNull") and _res_img.isNull()):
+            errors.append(f"Help figure not loaded: {_src}")
+    if _shot_dir and _i == 1:
+        _dlg_h.resize(720, 900)
+        _dlg_h.show()
+        app.processEvents()
+        _dlg_h.grab().save(os.path.join(_shot_dir, "mdt_ajuda_etapa2.png"))
+    _dlg_h.close()
 _fb = _mw._LogFeedback()
 _res = _mw.run_mdt_job(_wz, _fb)
 _grp = QgsProject.instance().layerTreeRoot().findGroup(i18n.tr("mdt_group_name"))
 _kids = [n.layer() for n in _grp.findLayers()] if _grp else []
-print("wizard loaded:", [(l.name().split(" | ")[1], l.renderer().type()) for l in _kids])
-if len(_kids) != 3 or os.path.exists(os.path.join(_folder4, "DSM_teste_MDT.tif")):
+print("wizard loaded:", [(l.name(), l.renderer().type()) for l in _kids])
+# 2.4.0: the layers take the file names chosen in step 4, not the DSM name
+if sorted(l.name() for l in _kids) != ["Mascara_planta", "Poligonos_planta", "minha_altura"]:
+    errors.append(f"wizard: layer names should be the file names, got {[l.name() for l in _kids]}")
+if len(_kids) != 3 or os.path.exists(os.path.join(_folder4, "MDT.tif")):
     errors.append("wizard: results not loaded or unchecked output created")
 print("wizard log:", [ln for ln in _fb.lines if "Declividade" in ln or "Polígonos" in ln])
+# 2.4.0: existing output files: replace, save with _n or go back
+_saved = dict(_wz.outputs)
+from agriprecisa.core import paths as _paths_mod
+_asked = []
+
+
+def _answer(choice):
+    def _ask(taken, n):
+        _asked.append([os.path.basename(t) for t in taken])
+        return choice
+    return _ask
+
+
+_p4.ask_existing = _answer(_paths_mod.GO_BACK)
+if _p4.validatePage() or not _asked or sorted(_asked[-1]) != ["Mascara_planta.tif", "Poligonos_planta.shp", "minha_altura.tif"]:
+    errors.append(f"wizard step 4: existing files should be reported and Go back should stay ({_asked})")
+_p4.ask_existing = _answer(_paths_mod.OVERWRITE)
+if not _p4.validatePage() or _wz.outputs != _saved:
+    errors.append("wizard step 4: Replace should keep the names")
+open(os.path.join(_folder4, "minha_altura_2.tif"), "w").close()        # _2 taken: next free is _3
+open(os.path.join(_folder4, "Poligonos_planta_3.dbf"), "w").close()   # part of a Shapefile: _3 taken too
+_p4.ask_existing = _answer(_paths_mod.ADD_SUFFIX)
+if not _p4.validatePage():
+    errors.append("wizard step 4: Save with suffix rejected")
+print("with suffix:", {k: os.path.basename(v) for k, v in _wz.outputs.items()})
+if os.path.basename(_wz.outputs["OUT_MASK"]) != "Mascara_planta_4.tif" or \
+        os.path.basename(_wz.outputs["OUT_POLYGONS"]) != "Poligonos_planta_4.shp" or \
+        os.path.basename(_p4.files["OUT_HEIGHT"].filePath()) != "minha_altura_4.tif":
+    errors.append("wizard step 4: suffix should be the next free number, the same for every output")
+if not _mw.file_taken(os.path.join(_folder4, "Poligonos_planta_3.shp")) or _mw.file_taken(os.path.join(_folder4, "nada.tif")):
+    errors.append("wizard step 4: file_taken should see the parts of a Shapefile")
+_n_before = len(_asked)
+_p4.ask_existing = _answer(_paths_mod.GO_BACK)
+if not _p4.validatePage() or len(_asked) != _n_before:
+    errors.append("wizard step 4: new names should not ask again")
+for _k, _v in _saved.items():
+    _p4.files[_k].setFilePath(_v)
+_wz.outputs = dict(_saved)
 # second run with the layers open: released and replaced, no _2 names
 _res2 = _mw.run_mdt_job(_wz, _mw._LogFeedback())
-if os.path.basename(_res2["OUT_MASK"]) != "DSM_teste_Mascara_planta.tif" or len(_grp.findLayers()) != 3:
+if os.path.basename(_res2["OUT_MASK"]) != "Mascara_planta.tif" or len(_grp.findLayers()) != 3:
     errors.append("wizard: second run should replace the previous layers")
 _wz.hide()
 

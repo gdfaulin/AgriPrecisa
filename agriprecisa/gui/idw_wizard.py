@@ -34,7 +34,9 @@ from ..core.idw_math import snap_extent, sample_density, MIN_NEIGHBOURS
 from ..i18n import tr, fmt
 from ..core.paths import (
     default_output_folder, prepare_output_folder, grid_file_name,
+    interpolated_file_names, OUTPUT_SINGLE, OUTPUT_PER_ATTRIBUTE,
 )
+from .existing_files import ask_existing, resolve_existing
 from .params_page import ParametersPage, ORIGIN_TEXT
 
 LAST_FOLDER_KEY = "AgriPrecisa/last_output_folder"
@@ -457,13 +459,57 @@ class SummaryPage(QWizardPage):
         super().__init__()
         self.setTitle(tr("p4_title"))
         self.setSubTitle(tr("p4_subtitle"))
+        # 2.4.0: interpolated layers in one file or one file per attribute, with a name
+        box = QGroupBox(tr("p4_out_group"))
+        self.radio_single = QRadioButton(tr("p4_out_single"))
+        self.radio_each = QRadioButton(tr("p4_out_each"))
+        self.radio_single.setChecked(True)
+        self.edit_name = QLineEdit()
+        self.label_files = QLabel()
+        self.label_files.setWordWrap(True)
+        self.label_files.setTextFormat(Qt.TextFormat.RichText)
+        self.label_files.setEnabled(False)
+        g = QGridLayout(box)
+        g.addWidget(self.radio_single, 0, 0, 1, 2)
+        g.addWidget(self.radio_each, 1, 0, 1, 2)
+        g.addWidget(QLabel(tr("p4_out_name")), 2, 0)
+        g.addWidget(self.edit_name, 2, 1)
+        g.addWidget(self.label_files, 3, 0, 1, 2)
+        g.setColumnStretch(1, 1)
         self.text = QTextBrowser()
         layout = QVBoxLayout(self)
-        layout.addWidget(self.text)
+        layout.addWidget(box)
+        layout.addWidget(self.text, 1)
         self.setFinalPage(True)
+        for wdg in (self.radio_single, self.radio_each):
+            wdg.toggled.connect(self.update_files)
+        self.edit_name.textChanged.connect(self.update_files)
+
+    def mode(self):
+        return OUTPUT_SINGLE if self.radio_single.isChecked() else OUTPUT_PER_ATTRIBUTE
+
+    def output_paths(self):
+        """{key: path}: 'grid' (Grade Padrão, generated grid only) and one key per file."""
+        w = self.wizard()
+        names = interpolated_file_names(self.mode(), self.edit_name.text(), [f for _l, f in w.items])
+        paths = {f"out{i}": os.path.join(w.folder, n) for i, n in enumerate(names)}
+        if w.grid_layer is None:
+            paths["grid"] = os.path.join(w.folder, grid_file_name(w.boundary.name(), w.cell_size))
+        return paths
+
+    def update_files(self, *_args):
+        self.edit_name.setPlaceholderText(tr("p4_out_name_single" if self.mode() == OUTPUT_SINGLE
+                                             else "p4_out_name_each"))
+        paths = self.output_paths()
+        files = [os.path.basename(p) for k, p in paths.items() if k != "grid"]
+        text = tr("p4_out_files", files=", ".join(files))
+        if "grid" in paths:
+            text += "<br>" + tr("p4_out_grid", name=os.path.basename(paths["grid"]))
+        self.label_files.setText(text)
 
     def initializePage(self):
         w = self.wizard()
+        self.update_files()
         origins = getattr(w, "param_origins", ["default"] * len(w.items))
         items = "".join(
             tr("p4_item", layer=l.name(), field=f, p=fmt(p, 1), kmin=MIN_NEIGHBOURS,
@@ -479,6 +525,21 @@ class SummaryPage(QWizardPage):
             grid=(tr("p4_grid_existing", name=w.grid_layer.name(), cell=fmt(w.cell_size, 1))
                   if w.grid_layer is not None else
                   tr("p4_grid_new", name=grid_file_name(w.boundary.name(), w.cell_size)))))
+
+    def ask_existing(self, taken, n):
+        return ask_existing(self, tr("wizard_title"), taken, n)
+
+    def validatePage(self):
+        """2.4.0: files that already exist: replace, save with "_n" or go back."""
+        w = self.wizard()
+        paths = resolve_existing(self.output_paths(), self.ask_existing)
+        if paths is None:
+            return False
+        w.grid_path = paths.pop("grid", None)
+        outs = [paths[k] for k in sorted(paths, key=lambda k: int(k[3:]))]
+        w.output_mode = self.mode()
+        w.output_paths = outs
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +570,9 @@ class IdwWizard(QWizard):
         self.items = []
         self.params = []          # (power, radius, max_neighbours) per item, set in step 3
         self.grid_layer = None    # existing grid chosen in step 1 (None = generate)
+        self.grid_path = None     # Grade Padrão (only the generated grid), set in step 4
+        self.output_mode = OUTPUT_SINGLE
+        self.output_paths = []    # files of the interpolated layers, set in step 4
         self.cell_size = 5.0
         self.param_origins = []
         self.pixel = 5.0
@@ -546,18 +610,26 @@ class _DialogFeedback(QgsProcessingFeedback):
 
 
 def load_results(result, wizard):
-    """One styled copy of the output per field, inside the 'Interpolated' group."""
+    """
+    Loaded in the 'Interpolated' group (2.4.0): one styled layer per attribute, named after
+    its file followed by the details (attribute, IDW parameters, pixel), and the Grade
+    Padrão (only the grid), unchecked, at the bottom.
+    """
     project = QgsProject.instance()
     root = project.layerTreeRoot()
     group_name = tr("group_name")
     group = root.findGroup(group_name) or root.insertGroup(0, group_name)
     first = None
+    many = len({info.get("output", result["output"]) for info in result["layers"]}) == 1 and len(result["layers"]) > 1
     for i, info in enumerate(result["layers"]):
+        path = info.get("output", result["output"])
+        stem = os.path.splitext(os.path.basename(path))[0]
         r = tr("no_limit") if info["radius"] == 0 else f"R={info['radius']:.0f} m"
         k = tr("layer_neigh", kmin=info.get("min_neighbours", MIN_NEIGHBOURS),
                kmax=info.get("max_neighbours") or tr("no_limit"))
-        name = f"{info['label']} | IDW P={info['power']:g} {k} {r} {wizard.pixel:g} m"
-        layer = QgsVectorLayer(result["output"], name, "ogr")
+        details = f"IDW P={info['power']:g} {k} {r} {wizard.pixel:g} m"
+        name = f"{stem} | {info['label']} | {details}" if many else f"{stem} | {details}"
+        layer = QgsVectorLayer(path, name, "ogr")
         if not layer.isValid():
             result["warnings"].append(tr("warn_load", label=info["label"]))
             continue
@@ -566,49 +638,28 @@ def load_results(result, wizard):
         node = group.addLayer(layer)
         node.setItemVisibilityChecked(i == 0)
         first = first or layer
+    if result.get("grid"):
+        grid = QgsVectorLayer(result["grid"], os.path.splitext(os.path.basename(result["grid"]))[0], "ogr")
+        if grid.isValid():
+            project.addMapLayer(grid, False)
+            group.addLayer(grid).setItemVisibilityChecked(False)
     group.setExpanded(True)
     return first
 
 
 def release_output(path):
     """
-    Remove from the project the layers that read the standard grid at ``path`` (results of
-    a previous run): the file is rewritten now, and an open layer would keep it locked on
-    Windows. Returns [(layer name, styled column)] so the columns kept from the previous
-    run can be loaded again afterwards (reload_previous).
+    Remove from the project the layers that read ``path`` (results of a previous run): the
+    file is rewritten now, and an open layer would keep it locked on Windows.
     """
     target = os.path.normcase(os.path.abspath(path))
     project = QgsProject.instance()
-    ids, removed = [], []
-    for layer in project.mapLayers().values():
-        src = layer.source().split("|")[0] if hasattr(layer, "source") else ""
-        if src and os.path.normcase(os.path.abspath(src)) == target:
-            ids.append(layer.id())
-            renderer = layer.renderer() if hasattr(layer, "renderer") else None
-            column = renderer.classAttribute() if hasattr(renderer, "classAttribute") else ""
-            removed.append((layer.name(), column))
+    ids = [layer.id() for layer in project.mapLayers().values()
+           if hasattr(layer, "source") and layer.source().split("|")[0]
+           and os.path.normcase(os.path.abspath(layer.source().split("|")[0])) == target]
     if ids:
         project.removeMapLayers(ids)
-    return removed
-
-
-def reload_previous(result, removed):
-    """Load again, styled, the layers of columns that were kept from a previous run."""
-    kept = set(result.get("kept") or [])
-    if not kept or not removed:
-        return
-    project = QgsProject.instance()
-    group = project.layerTreeRoot().findGroup(tr("group_name"))
-    if group is None:
-        group = project.layerTreeRoot().insertGroup(0, tr("group_name"))
-    for name, column in removed:
-        if column not in kept:
-            continue
-        layer = QgsVectorLayer(result["output"], name, "ogr")
-        if layer.isValid() and layer.fields().indexOf(column) >= 0:
-            style_graduated(layer, column)
-            project.addMapLayer(layer, False)
-            group.addLayer(layer).setItemVisibilityChecked(False)
+    return ids
 
 
 def run_wizard(iface):
@@ -620,13 +671,15 @@ def run_wizard(iface):
     boundary_input = wizard.boundary
     if wizard.selected_only:
         boundary_input = QgsProcessingFeatureSourceDefinition(wizard.boundary.id(), True)
-    name = wizard.boundary.name()
-    # single output: the standard grid with the means; a previous file is completed
-    output = os.path.join(wizard.folder, grid_file_name(name, wizard.cell_size))
-    removed = release_output(output)
+    # 2.4.0: one file or one file per attribute, and the Grade Padrão with only the grid
+    outputs = wizard.output_paths
+    for path in outputs + ([wizard.grid_path] if wizard.grid_path else []):
+        release_output(path)
+    per_attribute = wizard.output_mode == OUTPUT_PER_ATTRIBUTE
     job = IdwJob(boundary_input, wizard.boundary_extent, wizard.boundary.crs(), wizard.items,
-                 wizard.tolerance, 2.0, 0.0, wizard.pixel, wizard.folder, output, stamp,
-                 params=wizard.params, cell_size=wizard.cell_size, grid_input=wizard.grid_layer)
+                 wizard.tolerance, 2.0, 0.0, wizard.pixel, wizard.folder, outputs[0], stamp,
+                 params=wizard.params, cell_size=wizard.cell_size, grid_input=wizard.grid_layer,
+                 grid_path=wizard.grid_path, attribute_paths=outputs if per_attribute else None)
 
     progress = QProgressDialog(tr("starting"), tr("cancel"), 0, 100, iface.mainWindow())
     progress.setWindowTitle(tr("wizard_title"))
@@ -650,7 +703,6 @@ def run_wizard(iface):
         return
 
     first = load_results(result, wizard)
-    reload_previous(result, removed)
     progress.close()
     if first is not None:
         canvas = iface.mapCanvas()
@@ -659,10 +711,10 @@ def run_wizard(iface):
         canvas.refresh()
 
     summary = "\n".join(tr("done_line", label=i["label"], n=i["n"]) for i in result["layers"])
-    msg = tr("done_msg", summary=summary, folder=wizard.folder,
-             output=os.path.basename(result["output"]))
-    if result.get("kept"):
-        msg += "\n" + tr("done_kept", cols=", ".join(result["kept"]))
+    files = [os.path.basename(p) for p in result["outputs"]]
+    if result.get("grid"):
+        files.append(os.path.basename(result["grid"]))
+    msg = tr("done_msg", summary=summary, folder=wizard.folder, output=", ".join(files))
     if result["warnings"]:
         msg += "\n\n" + tr("warnings") + "\n" + "\n".join(result["warnings"])
     QMessageBox.information(iface.mainWindow(), tr("wizard_title"), msg)
