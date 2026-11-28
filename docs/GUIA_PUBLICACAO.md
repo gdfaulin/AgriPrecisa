@@ -12,13 +12,14 @@ O arquivo que você vai usar é o **agriprecisa-X.Y.Z.zip**, entregue pelo Claud
 
 1. Abra *Complementos > Gerenciar e instalar complementos*.
 2. Se o antigo **IDW em grade vetorial** estiver instalado, desinstale-o na aba *Instalados*, para não ficarem dois botões iguais.
-3. Na aba **Instalar a partir do ZIP**, escolha o ZIP da versão mais recente (por exemplo, `agriprecisa-2.2.0.zip`) e clique em **Instalar complemento**.
+3. Na aba **Instalar a partir do ZIP**, escolha o ZIP da versão mais recente (por exemplo, `agriprecisa-2.4.0.zip`) e clique em **Instalar complemento**.
 4. Confira:
    - o menu *Vetor > AgriPrecisa* com os itens **IDW em grade vetorial...** e **Documentação do AgriPrecisa**;
    - a barra de ferramentas **AgriPrecisa** com o ícone da grade com pontos;
    - na *Caixa de Ferramentas de Processamento* (Ctrl+Alt+T), o grupo **AgriPrecisa > Interpolação > IDW em grade vetorial**;
    - a partir da versão 2.0.0, o menu *Raster > AgriPrecisa > MDT e altura de plantas...*, o botão com as árvores na barra **AgriPrecisa** e o grupo **AgriPrecisa > Modelos de elevação** na Caixa de Ferramentas;
    - a partir da versão 2.2.0, o menu e o botão abrem o assistente em 4 etapas: meça o espaçamento na imagem (ou use **Detectar automaticamente**), confira o perfil do MDT na Etapa 2, a máscara sobre a imagem na Etapa 3 e, ao executar, o grupo **MDT e altura de plantas** com os polígonos de planta. Teste também diminuir a janela: os botões devem continuar visíveis.
+   - a partir da versão 2.4.0, nas Etapas 2 e 3 os valores ficam em campos com botões (por exemplo −0,10, −0,01, +0,01, +0,10) e ↺; digite um valor e aperte Enter (o assistente não deve avançar); passe o mouse sobre as imagens para ler MDS, MDT e altura; na Etapa 3, clique no histograma para mudar a altura mínima; na Etapa 4, mude a pasta e o prefixo e veja os nomes mudarem; abra a **Ajuda** de cada etapa e confira os exemplos e as figuras.
 5. Rode o assistente com um talhão real e compare com os resultados do script antigo.
 6. Para ver os outros idiomas: *Configurações > Opções > Geral*, marque **Substituir a localidade do sistema**, escolha *English* ou *Español* e reinicie o QGIS.
 

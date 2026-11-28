@@ -914,7 +914,7 @@ if _wz.source.rgb is None or abs(_p1.spin_spacing.value() - 3.6) > 0.05:
     errors.append("wizard step 1: RGB layer not used or spacing lost")
 # 2.2.1: zoom (smaller window read again at full resolution), wheel and drag to pan
 from qgis.PyQt.QtTest import QTest
-from qgis.PyQt.QtCore import QPoint
+from qgis.PyQt.QtCore import QPoint, QUrl
 _p1.zoom_bar.button_in.click()
 app.processEvents()
 _ext1 = _p1.view.extent
@@ -974,39 +974,89 @@ if _p2.view_dtm.image is None or _p2.profile.dsm is None or not (40 < _pv.soil_p
 _hrow = _np.nanmedian(_pv.c_height[_pv.c_valid & ~_pv.c_soil])
 if abs(_hrow - 2.0) > 0.2:
     errors.append(f"wizard step 2: preview plant height {_hrow:.2f} m")
-_p2.slider_slope.setValue(20)
-if "20" not in _p2.labels["slope"].text() or "informada" not in _p2.texts["slope"].text():
-    errors.append("wizard step 2: slope slider not applied")
-_p2.slider_slope.setValue(0)
-if "automática" not in _p2.texts["slope"].text():
+def _setf(page, key, value):
+    """Set a step field and run the pending preview at once (2.4.0: the preview waits a pause)."""
+    page.fields[key].setValue(value)
+    page.debounce.flush()
+
+
+# 2.4.0: numeric fields with step buttons instead of sliders
+_f = _p2.fields["tol"]
+if (_f.spin.decimals(), sorted(round(abs(d), 2) for d in _f.buttons)) != (2, [0.01, 0.01, 0.1, 0.1]):
+    errors.append("wizard step 2: tolerance field should have 2 decimals and steps 0.01 and 0.10")
+if sorted(round(abs(d), 2) for d in _p2.fields["factor"].buttons) != [0.1, 0.1, 0.5, 0.5]:
+    errors.append("wizard step 2: factor field should have steps 0.1 and 0.5")
+_key0 = _wz.preview.key
+_f.buttons[0.01].click()
+_f.buttons[0.01].click()
+_f.buttons[0.1].click()
+if not _p2.debounce.timer.isActive() or _wz.preview.key != _key0:
+    errors.append("wizard step 2: the preview should wait for a pause before recomputing")
+_p2.debounce.flush()
+print("step 2 tolerance after +0.01 +0.01 +0.10:", _wz.tolerance)
+if abs(_wz.tolerance - 0.37) > 1e-9 or _wz.preview.key == _key0:
+    errors.append("wizard step 2: step buttons")
+_f.button_reset.click()
+_p2.debounce.flush()
+if abs(_wz.tolerance - 0.25) > 1e-9 or _f.button_reset.isEnabled():
+    errors.append("wizard step 2: restore button")
+_f.spin.lineEdit().setText("0" + _f.spin.locale().decimalPoint() + "30")   # typed, applied with Enter
+QTest.keyClick(_f.spin, Qt.Key.Key_Return)
+_p2.debounce.flush()
+if abs(_wz.tolerance - 0.30) > 1e-9:
+    errors.append(f"wizard step 2: typed value not applied ({_wz.tolerance})")
+# Regression 2.4.0: Enter in a field pressed the wizard's Next button and skipped the step
+if _wz.currentPage() is not _p2:
+    errors.append("wizard step 2: Enter in a field should not go to the next step")
+    _wz.back()
+_setf(_p2, "tol", 0.25)
+_f.setValue(5.0)                                  # beyond the range: clamped to the maximum
+_p2.debounce.flush()
+if abs(_wz.tolerance - 1.0) > 1e-9 or _f.buttons[0.1].isEnabled():
+    errors.append("wizard step 2: field should stop at the maximum and disable +")
+_setf(_p2, "tol", 0.25)
+# 2.4.0: values under the cursor
+_ext = _p2.view_dsm.extent
+_p2.on_hover((_ext[0] + _ext[2]) / 2, (_ext[1] + _ext[3]) / 2)
+print("cursor:", _p2.label_cursor.text())
+if "MDS" not in _p2.label_cursor.text() or "altura" not in _p2.label_cursor.text():
+    errors.append("wizard step 2: value under the cursor")
+_p2.view_dsm.left.emit()
+if "Passe o mouse" not in _p2.label_cursor.text():
+    errors.append("wizard step 2: cursor text should reset when the mouse leaves")
+_setf(_p2, "slope", 20)
+if "informada" not in _p2.texts["slope"].text():
+    errors.append("wizard step 2: slope field not applied")
+_setf(_p2, "slope", 0)
+if "automática" not in _p2.texts["slope"].text() or _p2.fields["slope"].spin.text() != "automática":
     errors.append("wizard step 2: automatic slope text")
-_p2.slider_tol.setValue(80)
+_setf(_p2, "tol", 0.80)
 if "alta" not in _p2.texts["tol"].text():
     errors.append("wizard step 2: tolerance text")
-_p2.slider_tol.setValue(25)
-_p2.slider_factor.setValue(10)
+_setf(_p2, "tol", 0.25)
+_setf(_p2, "factor", 1.0)
 if "estreita" not in _p2.texts["factor"].text():
     errors.append("wizard step 2: factor text")
-_p2.slider_factor.setValue(15)
+_setf(_p2, "factor", 1.5)
 # 2.3.0: method and furrow removal
-if "desligada" not in _p2.labels["furrows"].text() or "desligada" not in _p2.texts["furrows"].text():
+if _p2.fields["furrows"].spin.text() != "desligada" or "desligada" not in _p2.texts["furrows"].text():
     errors.append("wizard step 2: furrow removal should start off")
-_p2.slider_furrows.setValue(10)                     # 0.50 x spacing
+_setf(_p2, "furrows", 0.5)                         # 0.50 x spacing
 if _wz.furrows != 0.5 or "recomendada" not in _p2.texts["furrows"].text():
-    errors.append("wizard step 2: furrow slider")
+    errors.append("wizard step 2: furrow field")
 if float(_np.nanmin(_wz.preview.c_height)) < 0:
     errors.append("wizard step 2: height below 0 with furrow removal")
 _p2.combo_method.setCurrentIndex(1)
 app.processEvents()
-print("step 2 slope-based:", round(_wz.preview.soil_pct, 1), "% soil,", _p2.labels["slope"].text(), "|", _p2.text_method.text()[:40])
-if _wz.method != 1 or "30%" not in _p2.labels["slope"].text() or "Vosselman" not in _p2.text_method.text():
+print("step 2 slope-based:", round(_wz.preview.soil_pct, 1), "% soil,", _p2.fields["slope"].spin.text(), "|", _p2.text_method.text()[:40])
+if _wz.method != 1 or "30%" not in _p2.fields["slope"].spin.text() or "Vosselman" not in _p2.text_method.text():
     errors.append("wizard step 2: slope-based method")
 if not (40 < _wz.preview.soil_pct < 75):
     errors.append("wizard step 2: slope-based preview")
 if _shot_dir:
     _wz.grab().save(os.path.join(_shot_dir, "mdt_etapa2_vosselman.png"))
 _p2.combo_method.setCurrentIndex(0)
-_p2.slider_furrows.setValue(0)
+_setf(_p2, "furrows", 0)
 _p2.zoom_bar.button_in.click()
 app.processEvents()
 print("zoom step 2:", _wz.preview.c_dsm.shape, "extent", round(_p2.view_dsm.extent[2] - _p2.view_dsm.extent[0], 2))
@@ -1026,49 +1076,58 @@ _ov = _p3.view.overlay
 if _p3.view.image is None or _ov is None:
     errors.append("wizard step 3: mask preview not shown")
 _txt0 = _p3.label_numbers.text()
-_p3.slider_h.setValue(50)                        # 2.50 m: above the hedges, no plants
+_p3.field_h.setValue(2.50)                       # 2.50 m: above the hedges, no plants
+_p3.debounce.flush()
 _txt1 = _p3.label_numbers.text()
 print("wizard step 3:", _txt0[:70], "||", _txt1[:70])
 if "<b>0" not in _txt1 or _txt0 == _txt1:
     errors.append("wizard step 3: minimum height does not change the mask")
-_p3.slider_h.setValue(6)
-# 2.2.1: zoom and outline
+_p3.field_h.setValue(0.30)
+_p3.debounce.flush()
+# 2.4.0: histogram of the heights; a click sets the minimum height
+_hist = _p3.histogram
+print("histogram:", None if _hist.counts is None else (int(_hist.counts.sum()), round(float(_hist.edges[-1]), 2)))
+if _hist.counts is None or int(_hist.counts.sum()) != int((_wz.preview.c_valid & _np.isfinite(_wz.preview.c_height)).sum()):
+    errors.append("wizard step 3: histogram of the heights")
+_hist.clicked.emit(0.5)
+_p3.debounce.flush()
+if abs(_wz.plant_height - 0.5) > 1e-9 or abs(_hist.threshold - 0.5) > 1e-9:
+    errors.append("wizard step 3: click on the histogram should set the minimum height")
+_p3.field_h.setValue(0.30)
+_p3.debounce.flush()
+_ext = _p3.view.extent
+_p3.on_hover((_ext[0] + _ext[2]) / 2, (_ext[1] + _ext[3]) / 2)
+if "(planta)" not in _p3.label_cursor.text() and "(solo)" not in _p3.label_cursor.text():
+    errors.append("wizard step 3: cursor should say plant or soil")
+# 2.4.0: the outline display was removed; the mask is always a translucent green fill
+if hasattr(_p3, "combo_mode") or hasattr(_wz, "mask_outline"):
+    errors.append("wizard step 3: outline option should be gone")
 _p3.zoom_bar.button_in.click()
 _p3.zoom_bar.button_in.click()                   # 7.5 m
 app.processEvents()
 if _p3.view.overlay.width() != 30 or _p3.background.width() != 30 or abs(_p3.view.extent[2] - _p3.view.extent[0] - 7.5) > 1e-9:
     errors.append("wizard zoom: step 3 mask and image not at 7.5 m")
-
-
-def _opaque(img):
-    return sum(1 for _y in range(img.height()) for _x in range(img.width()) if img.pixelColor(_x, _y).alpha() > 0)
-
-
-_fill_px = _opaque(_p3.view.overlay)
-_p3.combo_mode.setCurrentIndex(1)
-app.processEvents()
-_line_px = _opaque(_p3.view.overlay)
 _col = next((_p3.view.overlay.pixelColor(_x, _y) for _y in range(30) for _x in range(30)
              if _p3.view.overlay.pixelColor(_x, _y).alpha() > 0), None)
-print(f"mask fill {_fill_px} px, outline {_line_px} px, outline colour {_col.name() if _col else None}")
-if not (0 < _line_px < _fill_px) or _col is None or _col.name() != "#ffdc00":
-    errors.append("wizard step 3: outline mode")
-if not _wz.mask_outline:
-    errors.append("wizard step 3: outline choice not kept")
-if _shot_dir:
-    _wz.grab().save(os.path.join(_shot_dir, "mdt_etapa3_zoom_contorno.png"))
-_p3.combo_mode.setCurrentIndex(0)
+if _col is None or (_col.red(), _col.green(), _col.blue()) != _mw.PLANT_RGBA:
+    errors.append("wizard step 3: mask should be a green fill")
 _p3.zoom_bar.button_out.click()
 _p3.zoom_bar.button_out.click()
 app.processEvents()
-_p3.slider_alpha.setValue(18)                    # 90 percent transparent
-if _p3.label_alpha.text() != "90%":
+_p3.field_alpha.setValue(90)                     # 90 percent transparent
+_p3.debounce.flush()
+if _wz.alpha != 90 or _p3.field_alpha.spin.text() != "90 %":
     errors.append("wizard step 3: transparency not applied")
 app.processEvents()
 if _shot_dir:
-    _p3.slider_alpha.setValue(10)
+    _p3.field_alpha.setValue(50)
+    _p3.debounce.flush()
     app.processEvents()
     _wz.grab().save(os.path.join(_shot_dir, "mdt_etapa3.png"))
+# 2.4.0: step 4 starts in the last folder used (made deterministic for the test)
+_folder4 = os.path.join(_mdt_dir, "wizard")
+os.makedirs(_folder4, exist_ok=True)
+QgsSettings().setValue(_mw.LAST_FOLDER_KEY, _folder4)
 _wz.next()
 
 # Step 4: outputs with path and name, all on by default
@@ -1079,12 +1138,42 @@ _paths = {k: _p4.files[k].filePath() for k in _p4.files}
 print("wizard step 4 defaults:", {k: os.path.basename(v) for k, v in _paths.items()})
 if not all(c.isChecked() for c in _p4.checks.values()):
     errors.append("wizard step 4: outputs should all be on by default")
-_folder4 = os.path.join(_mdt_dir, "wizard")
+if os.path.normpath(_p4.folder.filePath()) != os.path.normpath(_folder4) or "última" not in _p4.label_folder.text():
+    errors.append("wizard step 4: should start in the last folder used")
 for _k, _name in (("OUT_DTM", "DSM_teste_MDT.tif"), ("OUT_HEIGHT", "DSM_teste_Altura.tif"),
                   ("OUT_MASK", "DSM_teste_Mascara_planta.tif"), ("OUT_POLYGONS", "DSM_teste_Poligonos_planta.shp")):
     if os.path.basename(_paths[_k]) != _name:
         errors.append(f"wizard step 4: default name of {_k}")
-    _p4.files[_k].setFilePath(os.path.join(_folder4, _name))
+# 2.4.0: default folder = last folder used; the first time, the project folder
+_home4 = os.path.join(_mdt_dir, "projeto")
+os.makedirs(_home4, exist_ok=True)
+os.makedirs(_folder4, exist_ok=True)
+if _mw.default_folder(_folder4, _home4) != (_folder4, "mdt_w4_from_last"):
+    errors.append("wizard step 4: the last folder should come first")
+if _mw.default_folder("", _home4) != (_home4, "mdt_w4_from_project") or \
+        _mw.default_folder(os.path.join(_mdt_dir, "apagada"), _home4)[0] != _home4:
+    errors.append("wizard step 4: the project folder should be used the first time")
+if _mw.default_folder("", "")[1] != "mdt_w4_no_folder":
+    errors.append("wizard step 4: no folder at all")
+# 2.4.0: output folder and prefix rebuild every name
+if _p4.prefix.text() != "DSM_teste":
+    errors.append(f"wizard step 4: prefix should start with the DSM name, got {_p4.prefix.text()}")
+_p4.folder.setFilePath(_folder4)
+_p4.prefix.setText("Talhao 12")
+_p4.prefix.textEdited.emit("Talhao 12")
+_names = {k: _p4.files[k].filePath() for k in _p4.files}
+print("step 4 with folder and prefix:", {k: os.path.basename(v) for k, v in _names.items()})
+if _names["OUT_DTM"] != os.path.join(_folder4, "Talhao_12_MDT.tif") or \
+        _names["OUT_POLYGONS"] != os.path.join(_folder4, "Talhao_12_Poligonos_planta.shp"):
+    errors.append("wizard step 4: folder and prefix should build the file names")
+if "Talhao_12_MDT.tif" not in _p4.label_example.text():
+    errors.append("wizard step 4: example of the generated name")
+_p4.prefix.setText("")
+_p4.prefix.textEdited.emit("")                   # empty prefix: back to the DSM name
+for _k, _name in (("OUT_DTM", "DSM_teste_MDT.tif"), ("OUT_HEIGHT", "DSM_teste_Altura.tif"),
+                  ("OUT_MASK", "DSM_teste_Mascara_planta.tif"), ("OUT_POLYGONS", "DSM_teste_Poligonos_planta.shp")):
+    if _p4.files[_k].filePath() != os.path.join(_folder4, _name):
+        errors.append(f"wizard step 4: empty prefix should use the DSM name ({_k})")
 _p4.files["OUT_HEIGHT"].setFilePath(os.path.join(_folder4, "minha_altura"))   # no extension
 _p4.checks["OUT_DTM"].setChecked(False)
 if _p4.files["OUT_DTM"].isEnabled():
@@ -1097,6 +1186,27 @@ if not _p4.validatePage():
     errors.append("wizard step 4: valid outputs rejected")
 if set(_wz.outputs) != {"OUT_HEIGHT", "OUT_MASK", "OUT_POLYGONS"} or not _wz.outputs["OUT_HEIGHT"].endswith("minha_altura.tif"):
     errors.append(f"wizard step 4: outputs {_wz.outputs}")
+if os.path.normpath(QgsSettings().value(_mw.LAST_FOLDER_KEY, "")) != os.path.normpath(_folder4):
+    errors.append("wizard step 4: chosen folder should be remembered")
+# 2.4.0: Help with figures in a resizable window
+_wz.show_help()
+app.processEvents()
+if "Exemplo" not in _wz.help_dialog.browser.toPlainText() or _wz.help_dialog.isModal():
+    errors.append("wizard step 4: Help should show examples in a non-modal window")
+_wz.help_dialog.close()
+for _i, _page_key in enumerate(("mdt_help_page1", "mdt_help_page2", "mdt_help_page3")):
+    _dlg_h = _mw.HelpDialog(i18n.tr(_page_key), _wz)
+    _html = _dlg_h.browser.toHtml()
+    for _src in __import__("re").findall(r'<img src="([^"]+)"', i18n.tr(_page_key)):
+        _res_img = _dlg_h.browser.loadResource(2, QUrl(_src))
+        if _res_img is None or (hasattr(_res_img, "isNull") and _res_img.isNull()):
+            errors.append(f"Help figure not loaded: {_src}")
+    if _shot_dir and _i == 1:
+        _dlg_h.resize(720, 900)
+        _dlg_h.show()
+        app.processEvents()
+        _dlg_h.grab().save(os.path.join(_shot_dir, "mdt_ajuda_etapa2.png"))
+    _dlg_h.close()
 _fb = _mw._LogFeedback()
 _res = _mw.run_mdt_job(_wz, _fb)
 _grp = QgsProject.instance().layerTreeRoot().findGroup(i18n.tr("mdt_group_name"))

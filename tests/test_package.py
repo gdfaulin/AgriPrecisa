@@ -139,8 +139,22 @@ def test_help_texts_use_only_known_html_tags():
     # Regression: "<contorno>_Grade Padrão_<célula>x<célula>.shp" in the Processing help was
     # read as HTML and shown as "_Grade Padrão_ x .shp".
     from agriprecisa import i18n
-    allowed = {"b", "i", "br", "ul", "li", "sub", "sup", "a"}
+    allowed = {"b", "i", "br", "ul", "li", "sub", "sup", "a", "h3", "img"}   # h3 and img: 2.4.0
     for key, entry in i18n.STRINGS.items():
         for lang, text in entry.items():
             for tag in re.findall(r"</?([A-Za-z][^\s>/]*)", text):
                 assert tag.lower() in allowed, f"{key} [{lang}]: unexpected tag <{tag}>"
+
+
+def test_help_figures_exist_in_every_language():
+    # 2.4.0: the Help of the DTM wizard shows figures from agriprecisa/help/[lang]/; every
+    # image named in a text must exist for that language, or the Help shows a broken image.
+    from agriprecisa import i18n
+    help_dir = os.path.join(PLUGIN, "help")
+    used = 0
+    for key, entry in i18n.STRINGS.items():
+        for lang, text in entry.items():
+            for src in re.findall(r'<img src="([^"]+)"', text):
+                used += 1
+                assert os.path.isfile(os.path.join(help_dir, lang, src)), f"{key} [{lang}]: {src} missing"
+    assert used >= 12
