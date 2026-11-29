@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.0 (2026)
+- New tool **Reproject and export layers to Shapefile (batch)**, in the Processing Toolbox, group *AgriPrecisa > Utilities* (no menu item). Several vector layers are written at once as Shapefiles, all in the same target CRS (the project CRS by default) and in the chosen folder, each named *[layer name][suffix].shp*, with the suffix **_Proj** by default (editable). Layers with the same name get _2, _3... When files already exist, a message offers **Keep both** (new files with _2, _3...), **Replace** or **Cancel**; in batch processing, the Modeler or without a window the choice can be fixed in the parameter *If the file already exists* (without a window, *Ask* keeps both). Option to add the exported layers to the project (on by default). The log shows, for each layer, the number of features and the source and target CRS; layers already in the target CRS are only copied, layers without geometry or without CRS are skipped with the reason, and a geographic target CRS (degrees) gives a warning.
+- Help of the new tool with the reason for reprojecting and a worked example (WGS 84 to SIRGAS 2000 / UTM 22S, with coordinates in metres). The other Help texts were reviewed: nothing to change.
+- Tests: file names (suffix, repeated layer names, Shapefile parts, Keep both numbering); integration test of the algorithm with QGIS (reprojection, Keep both, Replace, Cancel, no geometry, loading into the project).
+
 ## 2.4.1 (2026)
 - Code cleanup for the plugins.qgis.org validator: no Flake8 warnings left in the plugin folder (ambiguous variable name `l` in `gui/idw_wizard.py`, unused import, missing blank lines, trailing space, continuation indentation in `i18n.py`). No change in behaviour.
 - Regression test: the plugin folder must pass Flake8 (long lines accepted).

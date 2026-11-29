@@ -1449,6 +1449,88 @@ if _run_params["CROP"] != 1 or abs(_run_params["SPACING"] - 6.5) > 1e-9:
     errors.append("crop list: dialog parameters not passed to the algorithm")
 _dlg.close()
 
+# 2.5.0) Reproject and export layers to Shapefile (batch)
+from agriprecisa.processing_provider.alg_batch_shapefile import BatchShapefileAlgorithm, CANCEL
+from agriprecisa.core.batch_export import EXISTING_KEEP_BOTH, EXISTING_REPLACE
+from qgis.core import QgsCoordinateReferenceSystem
+_geo = QgsVectorLayer("Point?crs=EPSG:4326&field=nome:string", "pontos gps", "memory")
+_gf = QgsFeature(_geo.fields())
+_gf.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(-50.40, -21.95)))
+_gf.setAttributes(["P1"])
+_geo.dataProvider().addFeatures([_gf])
+_table = QgsVectorLayer("None?field=x:integer", "tabela", "memory")
+QgsProject.instance().addMapLayers([_geo, _table])
+_bx_folder = os.path.join(tmp, "exportadas")
+_bx = {"LAYERS": [_geo, boundary], "CRS": QgsCoordinateReferenceSystem("EPSG:31982"),
+       "FOLDER": _bx_folder, "LOAD": False}
+_r = processing.run("agriprecisa:batch_export_shapefile", _bx)
+_names = sorted(os.path.basename(p) for p in _r["OUTPUT"])
+print("batch export:", _names)
+if _names != ["pontos gps_Proj.shp", "talhao_Proj.shp"]:
+    errors.append(f"batch export: wrong file names {_names}")
+_out = QgsVectorLayer(os.path.join(_bx_folder, "pontos gps_Proj.shp"), "x", "ogr")
+_pt = next(_out.getFeatures()).geometry().asPoint()
+if _out.crs().authid() != "EPSG:31982" or abs(_pt.x() - 561955.0) > 2 or abs(_pt.y() - 7572586.1) > 2:
+    errors.append(f"batch export: not reprojected ({_out.crs().authid()}, {_pt})")
+_bx_asked = []
+
+
+def _bx_answer(choice):
+    def _ask(names):
+        _bx_asked.append(sorted(names))
+        return choice
+    return _ask
+
+
+BatchShapefileAlgorithm.ask_hook = _bx_answer(EXISTING_KEEP_BOTH)
+_r = processing.run("agriprecisa:batch_export_shapefile", dict(_bx, SUFFIX="_Proj"))
+_names = sorted(os.path.basename(p) for p in _r["OUTPUT"])
+if _bx_asked != [["pontos gps_Proj.shp", "talhao_Proj.shp"]] or \
+        _names != ["pontos gps_Proj_2.shp", "talhao_Proj_2.shp"]:
+    errors.append(f"batch export: Keep both ({_bx_asked}, {_names})")
+BatchShapefileAlgorithm.ask_hook = _bx_answer(EXISTING_REPLACE)
+_before = sorted(os.listdir(_bx_folder))
+_r = processing.run("agriprecisa:batch_export_shapefile", _bx)
+if sorted(os.path.basename(p) for p in _r["OUTPUT"]) != ["pontos gps_Proj.shp", "talhao_Proj.shp"] \
+        or sorted(os.listdir(_bx_folder)) != _before:
+    errors.append("batch export: Replace should write over the old files")
+BatchShapefileAlgorithm.ask_hook = _bx_answer(CANCEL)
+try:
+    processing.run("agriprecisa:batch_export_shapefile", _bx)
+    errors.append("batch export: Cancel should stop the run")
+except Exception as _e:
+    print("cancel:", str(_e)[:60])
+if sorted(os.listdir(_bx_folder)) != _before:
+    errors.append("batch export: Cancel wrote files")
+# fixed choice in the parameter (batch processing / Modeler): no question
+BatchShapefileAlgorithm.ask_hook = _bx_answer(CANCEL)
+_n_asked = len(_bx_asked)
+processing.run("agriprecisa:batch_export_shapefile", dict(_bx, EXISTING=EXISTING_REPLACE))
+if len(_bx_asked) != _n_asked:
+    errors.append("batch export: a fixed choice should not ask")
+# no window and no hook: Ask keeps both
+BatchShapefileAlgorithm.ask_hook = None
+import qgis.utils as _qu_bx
+_saved_iface, _qu_bx.iface = getattr(_qu_bx, "iface", None), None
+_r = processing.run("agriprecisa:batch_export_shapefile", dict(_bx, LAYERS=[_geo]))
+_qu_bx.iface = _saved_iface
+if [os.path.basename(p) for p in _r["OUTPUT"]] != ["pontos gps_Proj_3.shp"]:
+    errors.append(f"batch export: without a window Ask should keep both ({_r['OUTPUT']})")
+# a table without geometry is skipped; the run still exports the other layer and loads it
+_r = processing.runAndLoadResults("agriprecisa:batch_export_shapefile", {
+    "LAYERS": [_table, _geo], "CRS": QgsCoordinateReferenceSystem("EPSG:31982"),
+    "FOLDER": os.path.join(tmp, "exportadas2"), "SUFFIX": "_UTM", "LOAD": True})
+if [os.path.basename(p) for p in _r["OUTPUT"]] != ["pontos gps_UTM.shp"]:
+    errors.append(f"batch export: table should be skipped ({_r['OUTPUT']})")
+if not QgsProject.instance().mapLayersByName("pontos gps_UTM"):
+    errors.append("batch export: exported layer not added to the project")
+try:
+    processing.run("agriprecisa:batch_export_shapefile", dict(_bx, LAYERS=[_table], FOLDER=os.path.join(tmp, "x3")))
+    errors.append("batch export: only failed layers should raise an error")
+except Exception as _e:
+    print("only table:", str(_e)[:60])
+print("batch export: checks done")
+
 # 4) Plugin load/unload through classFactory
 import agriprecisa
 QgsApplication.processingRegistry().removeProvider(provider)
@@ -1461,6 +1543,10 @@ if not any("MDT" in t for t in _raster_menu):
     errors.append("DTM tool not added to the Raster menu")
 if QgsApplication.processingRegistry().algorithmById("agriprecisa:dtm_row_crops") is None:
     errors.append("DTM algorithm not registered")
+if QgsApplication.processingRegistry().algorithmById("agriprecisa:batch_export_shapefile") is None:
+    errors.append("batch export algorithm not registered")
+if any("hapefile" in c.args[1].text() for c in iface.addPluginToVectorMenu.call_args_list):
+    errors.append("batch export should be only in the Processing Toolbox, not in the menu")
 print("provider registered by plugin:", reg)
 if not reg:
     errors.append("plugin did not register its provider")

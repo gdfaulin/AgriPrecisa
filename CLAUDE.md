@@ -30,6 +30,7 @@ agriprecisa/                pasta do complemento (é o que vai no ZIP)
   core/idw_math.py          matemática pura, sem QGIS (IDW com mínimo e máximo de vizinhas, cobertura, validação cruzada; testada com pytest)
   core/pipeline.py          fluxo IDW (retângulo + 100 m) > células inteiras (só ID 1..n) > estatística zonal (média; célula sem centro de pixel usa o pixel do centro) > recorte > médias em um arquivo (Interpolados.shp) ou um por atributo, e Grade Padrão só com a grade (2.4.0)
   core/mdt_math.py          MDT e altura de plantas em culturas em linhas: matemática pura (abertura morfológica, filtro por declividade de Vosselman, correção de declividade, remoção de sulcos, solo, suavização, máscara e manchas de planta, detecção do espaçamento, valores por cultura; testada com pytest)
+  core/batch_export.py      nomes dos arquivos da exportação em lote para shapefile: [camada][sufixo].shp, nomes repetidos com _2, Manter ambos (2.5.0)
   core/compat.py            constantes compatíveis com QGIS 3.x e 4.x
   core/paths.py             pasta de saída padrão, nomes de arquivos (Grade Padrão, Interpolados, um por atributo), arquivos existentes (próximo sufixo livre) e campos Shapefile
   gui/existing_files.py     aviso de arquivos existentes das duas ferramentas: Substituir, Manter ambos (_2, _3...) ou Voltar
@@ -39,7 +40,7 @@ agriprecisa/                pasta do complemento (é o que vai no ZIP)
   gui/cv_dialog.py          tabela de erro da validação cruzada
   gui/step_field.py         campo numérico com botões de passo fino e grosso, botão ↺ e Debounce da prévia (2.4.0)
   gui/mdt_wizard.py         assistente do MDT em 4 etapas: MDS/RGB e medição do espaçamento; prévia do MDT com perfil (método, fator, tolerância, declividade, remoção de sulcos), MDT do talhão inteiro ao lado do MDS (cinza ou RdYlGn) e valores sob o cursor; nas Etapas 2 e 3 os desenhos ficam fixos à esquerda e os campos com explicações num painel rolável à direita (split_visual); textos explicativos com altura fixa do texto mais longo (StableLabel), para as opções não se moverem; máscara de planta sobre o RGB (altura mínima, transparência); camadas de saída com pasta, prefixo, caminho e nome. Ajuda com exemplos e figuras (HelpDialog). Zoom (recortes de 30 a 3,75 m) e arraste nas Etapas 1 a 3. Páginas com rolagem e janela ajustada à tela
-  processing_provider/      provedor e algoritmos da Caixa de Ferramentas (alg_idw_grid.py; alg_dtm_rows.py = MDT e altura de plantas, menu Raster > AgriPrecisa)
+  processing_provider/      provedor e algoritmos da Caixa de Ferramentas (alg_idw_grid.py; alg_dtm_rows.py = MDT e altura de plantas, menu Raster > AgriPrecisa; alg_batch_shapefile.py = Reprojetar e exportar camadas para shapefile, grupo Utilidades, só na Caixa de Ferramentas, pergunta Manter ambos/Substituir/Cancelar no prepareAlgorithm, que roda na linha principal)
   i18n.py                   textos em pt, en e es (toda chave nos três idiomas)
   help/[pt|en|es]/          figuras da Ajuda do MDT (PNG; regenerar com scripts/make_help_figures.py)
 tests/                      testes pytest (sem QGIS)
@@ -65,7 +66,7 @@ docs/GUIA_PUBLICACAO.md     guia para o autor
 - Acrescentar linha no topo de `changelog=` (metadata.txt, em inglês) e em `CHANGELOG.md`.
 
 ### 3b. Atualizar a Ajuda (obrigatório em toda versão)
-- Revisar **todos** os textos de Ajuda em `i18n.py`, nos três idiomas: `help_page1` a `help_page4` (botão Ajuda de cada etapa), os textos `*_more` (links "Saiba mais"), `alg_help` (Ajuda do IDW na Caixa de Ferramentas), `mdt_help` (Ajuda do MDT na Caixa de Ferramentas), `mdt_help_page1` a `mdt_help_page4` (assistente do MDT) e os textos explicativos das barras (`mdt_w2_*_low/mid/high`, `mdt_w2_slope_*`, `mdt_w3_height_*`).
+- Revisar **todos** os textos de Ajuda em `i18n.py`, nos três idiomas: `help_page1` a `help_page4` (botão Ajuda de cada etapa), os textos `*_more` (links "Saiba mais"), `alg_help` (Ajuda do IDW na Caixa de Ferramentas), `mdt_help` (Ajuda do MDT na Caixa de Ferramentas), `mdt_help_page1` a `mdt_help_page4` (assistente do MDT), `bx_help` (Ajuda da exportação em lote para shapefile) e os textos explicativos das barras (`mdt_w2_*_low/mid/high`, `mdt_w2_slope_*`, `mdt_w3_height_*`).
 - Atualizar o que a nova versão mudou: novos campos, valores padrão, limites, nomes de botões e de arquivos.
 - Acrescentar ou atualizar exemplos com números e, quando ajudar, figuras (`scripts/make_help_figures.py`). Tags permitidas nos textos: b, i, br, ul, li, sub, sup, a, h3, img (teste `test_help_texts_use_only_known_html_tags`); toda figura citada precisa existir nos três idiomas (`test_help_figures_exist_in_every_language`).
 - Não usar `<` e `>` em nomes de exemplo (o QGIS interpreta como marcação); usar colchetes, por exemplo `[contorno]`.
