@@ -13,7 +13,7 @@ _LANG = None
 
 # Last plugin version for which every Help text (help_page*, *_more, alg_help) was reviewed.
 # Must be updated together with "version=" in metadata.txt (checked by tests/test_package.py).
-HELP_REVIEWED_VERSION = "2.4.1"
+HELP_REVIEWED_VERSION = "2.5.0"
 
 
 def current_language():
@@ -1289,5 +1289,119 @@ STRINGS = {
         "pt": "{n} célula(s) pequena(s) demais para conter o centro de um pixel receberam o valor do pixel no seu centro, em vez da média.",
         "en": "{n} cell(s) too small to hold a pixel centre took the value of the pixel at their centre instead of the mean.",
         "es": "{n} celda(s) demasiado pequeña(s) para contener el centro de un píxel recibieron el valor del píxel en su centro, en lugar de la media.",
+    },
+    # ---------------- Reproject and export layers to Shapefile (2.5.0) ----------------
+    "bx_name": {
+        "pt": "Reprojetar e exportar camadas para shapefile (em lote)",
+        "en": "Reproject and export layers to Shapefile (batch)",
+        "es": "Reproyectar y exportar capas a shapefile (por lotes)",
+    },
+    "bx_group": {"pt": "Utilidades", "en": "Utilities", "es": "Utilidades"},
+    "bx_p_layers": {
+        "pt": "Camadas vetoriais a exportar",
+        "en": "Vector layers to export",
+        "es": "Capas vectoriales a exportar",
+    },
+    "bx_p_crs": {
+        "pt": "SRC de destino (o mesmo para todas as camadas)",
+        "en": "Target CRS (the same for every layer)",
+        "es": "SRC de destino (el mismo para todas las capas)",
+    },
+    "bx_p_folder": {"pt": "Pasta de saída", "en": "Output folder", "es": "Carpeta de salida"},
+    "bx_p_suffix": {
+        "pt": "Sufixo acrescentado ao nome de cada camada",
+        "en": "Suffix added to the name of each layer",
+        "es": "Sufijo agregado al nombre de cada capa",
+    },
+    "bx_p_existing": {
+        "pt": "Se o arquivo já existir na pasta",
+        "en": "If the file already exists in the folder",
+        "es": "Si el archivo ya existe en la carpeta",
+    },
+    "bx_ex_ask": {
+        "pt": "Perguntar (Manter ambos, Substituir ou Cancelar)",
+        "en": "Ask (Keep both, Replace or Cancel)",
+        "es": "Preguntar (Conservar ambos, Reemplazar o Cancelar)",
+    },
+    "bx_p_load": {
+        "pt": "Adicionar as camadas exportadas ao projeto",
+        "en": "Add the exported layers to the project",
+        "es": "Agregar las capas exportadas al proyecto",
+    },
+    "bx_p_output": {"pt": "Camadas exportadas", "en": "Exported layers", "es": "Capas exportadas"},
+    "bx_err_none": {
+        "pt": "Escolha ao menos uma camada vetorial.",
+        "en": "Choose at least one vector layer.",
+        "es": "Elija al menos una capa vectorial.",
+    },
+    "bx_err_folder": {
+        "pt": "Não foi possível criar ou gravar na pasta '{folder}'.",
+        "en": "The folder '{folder}' could not be created or written.",
+        "es": "No fue posible crear o escribir en la carpeta '{folder}'.",
+    },
+    "bx_err_crs": {
+        "pt": "Escolha um SRC de destino válido.",
+        "en": "Choose a valid target CRS.",
+        "es": "Elija un SRC de destino válido.",
+    },
+    "bx_exists": {
+        "pt": "Já existem na pasta arquivos com estes nomes:<br><b>{names}</b><br><br><b>Manter ambos</b> mantém os arquivos antigos e salva os novos com _2, _3... no fim do nome (por exemplo, talhao_Proj_2.shp).<br><b>Substituir</b> apaga os arquivos antigos e grava os novos no lugar.<br><b>Cancelar</b> não exporta nada, para você trocar a pasta ou o sufixo.",
+        "en": "Files with these names already exist in the folder:<br><b>{names}</b><br><br><b>Keep both</b> keeps the old files and saves the new ones with _2, _3... at the end of the name (for example, field_Proj_2.shp).<br><b>Replace</b> deletes the old files and writes the new ones in their place.<br><b>Cancel</b> exports nothing, so you can change the folder or the suffix.",
+        "es": "Ya existen en la carpeta archivos con estos nombres:<br><b>{names}</b><br><br><b>Conservar ambos</b> mantiene los archivos antiguos y guarda los nuevos con _2, _3... al final del nombre (por ejemplo, lote_Proj_2.shp).<br><b>Reemplazar</b> borra los archivos antiguos y graba los nuevos en su lugar.<br><b>Cancelar</b> no exporta nada, para que usted cambie la carpeta o el sufijo.",
+    },
+    "bx_log_no_window": {
+        "pt": "Já existem arquivos com esses nomes e não há janela para perguntar: os novos foram salvos com _2, _3... (Manter ambos).",
+        "en": "Files with these names already exist and there is no window to ask: the new ones were saved with _2, _3... (Keep both).",
+        "es": "Ya existen archivos con esos nombres y no hay ventana para preguntar: los nuevos se guardaron con _2, _3... (Conservar ambos).",
+    },
+    "bx_warn_geographic": {
+        "pt": "Atenção: {crs} é um SRC geográfico (graus). Para medir áreas e distâncias ou interpolar, prefira um SRC projetado em metros, por exemplo SIRGAS 2000 / UTM.",
+        "en": "Warning: {crs} is a geographic CRS (degrees). To measure areas and distances or to interpolate, prefer a projected CRS in metres, for example SIRGAS 2000 / UTM.",
+        "es": "Atención: {crs} es un SRC geográfico (grados). Para medir áreas y distancias o interpolar, prefiera un SRC proyectado en metros, por ejemplo SIRGAS 2000 / UTM.",
+    },
+    "bx_log_done": {
+        "pt": "{name}: {n} feições, {src} > {dst}, salvo em {file}",
+        "en": "{name}: {n} features, {src} > {dst}, saved as {file}",
+        "es": "{name}: {n} entidades, {src} > {dst}, guardado en {file}",
+    },
+    "bx_log_same_crs": {
+        "pt": "{name} já estava em {crs}: apenas copiada, sem reprojetar.",
+        "en": "{name} was already in {crs}: only copied, not reprojected.",
+        "es": "{name} ya estaba en {crs}: solo copiada, sin reproyectar.",
+    },
+    "bx_log_failed": {
+        "pt": "{name} não foi exportada: {error}",
+        "en": "{name} was not exported: {error}",
+        "es": "{name} no fue exportada: {error}",
+    },
+    "bx_log_summary": {
+        "pt": "{ok} de {total} camada(s) exportada(s) para {folder}",
+        "en": "{ok} of {total} layer(s) exported to {folder}",
+        "es": "{ok} de {total} capa(s) exportada(s) a {folder}",
+    },
+    "bx_err_all_failed": {
+        "pt": "Nenhuma camada foi exportada. Veja os motivos no registro acima.",
+        "en": "No layer was exported. See the reasons in the log above.",
+        "es": "Ninguna capa fue exportada. Vea los motivos en el registro arriba.",
+    },
+    "bx_err_no_geometry": {
+        "pt": "a camada não tem geometria (é só uma tabela).",
+        "en": "the layer has no geometry (it is only a table).",
+        "es": "la capa no tiene geometría (es solo una tabla).",
+    },
+    "bx_err_layer_crs": {
+        "pt": "a camada não tem SRC definido. Defina o SRC de origem em Propriedades da camada > Fonte e rode de novo.",
+        "en": "the layer has no CRS. Set its source CRS in Layer Properties > Source and run again.",
+        "es": "la capa no tiene SRC definido. Defina el SRC de origen en Propiedades de la capa > Fuente y ejecute de nuevo.",
+    },
+    "bx_err_locked": {
+        "pt": "não foi possível substituir {file}; ele pode estar aberto no projeto ou em outro programa.",
+        "en": "{file} could not be replaced; it may be open in the project or in another program.",
+        "es": "no fue posible reemplazar {file}; puede estar abierto en el proyecto o en otro programa.",
+    },
+    "bx_help": {
+        "pt": "Exporta de uma só vez várias camadas vetoriais para shapefile, todas no mesmo SRC (Sistema de Referência de Coordenadas) e na mesma pasta. Cada arquivo recebe o nome da camada seguido do sufixo, por padrão <b>_Proj</b>.<br><br><b>Por que reprojetar?</b> Pontos de GPS e limites baixados da internet costumam vir em WGS 84 (graus). Para medir áreas, distâncias e interpolar, todas as camadas do talhão precisam estar num SRC projetado em metros, por exemplo SIRGAS 2000 / UTM.<br><br><b>Exemplo:</b> as camadas talhao, amostras_solo e colheita, em WGS 84 (EPSG:4326), com SRC de destino SIRGAS 2000 / UTM zona 22S (EPSG:31982) e a pasta D:/Aula3, viram:<ul><li>D:/Aula3/talhao_Proj.shp</li><li>D:/Aula3/amostras_solo_Proj.shp</li><li>D:/Aula3/colheita_Proj.shp</li></ul>Um ponto em longitude -50,40° e latitude -21,95° passa a ter coordenadas em metros, E = 561.955 m e N = 7.572.586 m.<br><br><b>Dicas</b><ul><li>O SRC de destino começa com o SRC do projeto.</li><li>Uma camada que já está no SRC escolhido é só copiada.</li><li>Duas camadas com o mesmo nome viram [nome]_Proj.shp e [nome]_Proj_2.shp.</li><li>Se o arquivo já existir, a ferramenta pergunta: <b>Manter ambos</b> (o novo ganha _2, _3...), <b>Substituir</b> ou <b>Cancelar</b>. No processo em lote ou no Modelador, escolha a opção fixa no campo correspondente.</li><li>Uma camada sem SRC definido não é exportada: defina o SRC de origem antes, em Propriedades da camada > Fonte.</li><li>O shapefile aceita nomes de coluna com até 10 caracteres; nomes maiores são encurtados.</li></ul>",
+        "en": "Exports several vector layers to Shapefile at once, all in the same CRS (Coordinate Reference System) and in the same folder. Each file takes the name of the layer followed by the suffix, <b>_Proj</b> by default.<br><br><b>Why reproject?</b> GPS points and boundaries downloaded from the internet usually come in WGS 84 (degrees). To measure areas and distances and to interpolate, every layer of the field must be in a projected CRS in metres, for example SIRGAS 2000 / UTM.<br><br><b>Example:</b> the layers field, soil_samples and yield, in WGS 84 (EPSG:4326), with target CRS SIRGAS 2000 / UTM zone 22S (EPSG:31982) and the folder D:/Class3, become:<ul><li>D:/Class3/field_Proj.shp</li><li>D:/Class3/soil_samples_Proj.shp</li><li>D:/Class3/yield_Proj.shp</li></ul>A point at longitude -50.40° and latitude -21.95° gets coordinates in metres, E = 561,955 m and N = 7,572,586 m.<br><br><b>Tips</b><ul><li>The target CRS starts with the project CRS.</li><li>A layer already in the chosen CRS is only copied.</li><li>Two layers with the same name become [name]_Proj.shp and [name]_Proj_2.shp.</li><li>When the file already exists, the tool asks: <b>Keep both</b> (the new one gets _2, _3...), <b>Replace</b> or <b>Cancel</b>. In batch processing or in the Modeler, choose the fixed option in the matching field.</li><li>A layer without a CRS is not exported: set its source CRS first, in Layer Properties > Source.</li><li>Shapefile column names have at most 10 characters; longer names are shortened.</li></ul>",
+        "es": "Exporta de una sola vez varias capas vectoriales a shapefile, todas en el mismo SRC (Sistema de Referencia de Coordenadas) y en la misma carpeta. Cada archivo recibe el nombre de la capa seguido del sufijo, por defecto <b>_Proj</b>.<br><br><b>¿Por qué reproyectar?</b> Los puntos de GPS y los límites descargados de internet suelen venir en WGS 84 (grados). Para medir áreas, distancias e interpolar, todas las capas del lote deben estar en un SRC proyectado en metros, por ejemplo SIRGAS 2000 / UTM.<br><br><b>Ejemplo:</b> las capas lote, muestras_suelo y cosecha, en WGS 84 (EPSG:4326), con SRC de destino SIRGAS 2000 / UTM zona 22S (EPSG:31982) y la carpeta D:/Clase3, se convierten en:<ul><li>D:/Clase3/lote_Proj.shp</li><li>D:/Clase3/muestras_suelo_Proj.shp</li><li>D:/Clase3/cosecha_Proj.shp</li></ul>Un punto en longitud -50,40° y latitud -21,95° pasa a tener coordenadas en metros, E = 561.955 m y N = 7.572.586 m.<br><br><b>Consejos</b><ul><li>El SRC de destino empieza con el SRC del proyecto.</li><li>Una capa que ya está en el SRC elegido solo se copia.</li><li>Dos capas con el mismo nombre se convierten en [nombre]_Proj.shp y [nombre]_Proj_2.shp.</li><li>Si el archivo ya existe, la herramienta pregunta: <b>Conservar ambos</b> (el nuevo recibe _2, _3...), <b>Reemplazar</b> o <b>Cancelar</b>. En el proceso por lotes o en el Modelador, elija la opción fija en el campo correspondiente.</li><li>Una capa sin SRC definido no se exporta: defina antes el SRC de origen, en Propiedades de la capa > Fuente.</li><li>El shapefile acepta nombres de columna de hasta 10 caracteres; los nombres más largos se acortan.</li></ul>",
     },
 }

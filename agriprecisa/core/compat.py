@@ -26,12 +26,16 @@ def _first(*getters):
 
 GEOM_POINT = _first(lambda: Qgis.GeometryType.Point, lambda: QgsWkbTypes.GeometryType.PointGeometry)
 GEOM_POLYGON = _first(lambda: Qgis.GeometryType.Polygon, lambda: QgsWkbTypes.GeometryType.PolygonGeometry)
+GEOM_NULL = _first(lambda: Qgis.GeometryType.Null, lambda: QgsWkbTypes.GeometryType.NullGeometry)
+GEOM_UNKNOWN = _first(lambda: Qgis.GeometryType.Unknown, lambda: QgsWkbTypes.GeometryType.UnknownGeometry)
 UNIT_METERS = _first(lambda: Qgis.DistanceUnit.Meters, lambda: QgsUnitTypes.DistanceUnit.DistanceMeters)
 NO_GEOMETRY = _first(lambda: Qgis.FeatureRequestFlag.NoGeometry,
                      lambda: QgsFeatureRequest.Flag.NoGeometry)
 
 SRC_POINT = _first(lambda: Qgis.ProcessingSourceType.VectorPoint,
                    lambda: QgsProcessing.SourceType.TypeVectorPoint)
+SRC_VECTOR_ANY = _first(lambda: Qgis.ProcessingSourceType.VectorAnyGeometry,
+                        lambda: QgsProcessing.SourceType.TypeVectorAnyGeometry)
 SRC_POLYGON = _first(lambda: Qgis.ProcessingSourceType.VectorPolygon,
                      lambda: QgsProcessing.SourceType.TypeVectorPolygon)
 FIELD_NUMERIC = _first(lambda: Qgis.ProcessingFieldParameterDataType.Numeric,
